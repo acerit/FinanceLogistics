@@ -11,8 +11,13 @@ public static class FinanceSourceProfiles
 {
     public const int MaxRows = 10000;
     public const long MaxBytes = 10 * 1024 * 1024;
-    public static FinanceSourceProfile Get(string source) => All.SingleOrDefault(x => x.SourceCode == source)
+    // Keep the first (V1) profile as the legacy default for existing callers.
+    // All ingestion jobs must choose their exact profile from the frozen batch metadata.
+    public static FinanceSourceProfile Get(string source) => All.FirstOrDefault(x => x.SourceCode == source)
         ?? throw new PoImportFault(404, "FINANCE_SOURCE_NOT_FOUND", "Nguồn Finance không được hỗ trợ ở màn hình này.");
+    public static FinanceSourceProfile Get(string source, string profileCode) =>
+        All.SingleOrDefault(x => x.SourceCode == source && x.Code == profileCode)
+        ?? throw new PoImportFault(409, "FINANCE_PROFILE_UNSUPPORTED", "Profile Finance của batch không được bộ đọc hiện tại hỗ trợ.");
     public static readonly FinanceSourceProfile[] All = [
         new("RECEIPT_APPLICATION", "RA_ORACLE_XXARR019_V1", "in", 28, 28, 29, 29, "ReceiptApplicationLine", "ApplyDate", [
             new("ReceiptNumber", "Receipt No", 1, FinanceFieldKind.Identifier, 160, true, 1),
@@ -120,6 +125,26 @@ public static class FinanceSourceProfiles
             new("InvoiceReference", "Hóa đơn", 5, FinanceFieldKind.Identifier, 500, false, 5),
             new("AfsPaymentReference", "Chứng từ thanh toán AFS", 6, FinanceFieldKind.Identifier, 200, false, 6),
             new("BankPaymentReference", "Chứng từ thanh toán ngân hàng", 7, FinanceFieldKind.Identifier, 300, false, 7),
+        ]),
+        // New Finance handoff 2026-11-12: 7 columns, header row 1, PO/declaration removed.
+        // These omitted typed columns remain NULL in the existing SQL table.
+        new("EX_USD", "EX_USD_WORKBOOK_V2", "2026 USD", 1, 1, 2, 7, "ExchangeUsdLine", "BankDate", [
+            new("InvoiceNumber", "Invoice No.", 1, FinanceFieldKind.Identifier, 200, true, 1),
+            new("InvoiceDate", "Invoice Date", 2, FinanceFieldKind.Date, 0, false, 2),
+            new("InvoiceAmount", "Invoice Amount", 3, FinanceFieldKind.Number, 0, true, 3),
+            new("BankReference", "Bank", 4, FinanceFieldKind.Identifier, 200, false, 4),
+            new("BankDate", "Date", 5, FinanceFieldKind.Date, 0, true, 5),
+            new("SupplierName", "Supplier", 6, FinanceFieldKind.Text, 300, false, 6),
+            new("AfsPaymentReference", "Chứng từ thanh toán AFS", 7, FinanceFieldKind.Identifier, 200, false, 7),
+        ]),
+        // New Finance handoff 2026-11-12: 6 columns, bank-payment reference removed.
+        new("EX_VND", "EX_VND_WORKBOOK_V2", "2026 VND", 1, 1, 2, 6, "ExchangeVndLine", "BankDate", [
+            new("BankDocument", "Chứng từ ngân hàng", 1, FinanceFieldKind.Identifier, 300, false, 1),
+            new("BankDate", "Ngày ngân hàng", 2, FinanceFieldKind.Date, 0, true, 2),
+            new("Description", "Nội dung", 3, FinanceFieldKind.Text, 4000, false, 3),
+            new("PaymentAmount", "Số tiền thanh toán", 4, FinanceFieldKind.Number, 0, true, 4),
+            new("InvoiceReference", "Hóa đơn", 5, FinanceFieldKind.Identifier, 500, false, 5),
+            new("AfsPaymentReference", "Chứng từ thanh toán AFS", 6, FinanceFieldKind.Identifier, 200, false, 6),
         ]),
     ];
 }

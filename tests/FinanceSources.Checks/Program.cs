@@ -9,7 +9,7 @@ var parser=new FinanceFileParser();var checks=0;
 var policy=new FinanceParsePolicy("EXPLICIT_RANGE",new(2026,1,1),new(2027,1,1),true);
 void Check(bool value,string name){if(!value)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name);checks++;}
 ParsedFinanceFile Parse(FinanceSourceProfile profile,Dictionary<int,Dictionary<int,Cell>> rows,FinanceParsePolicy? p=null,string extension=".xlsx")
-{using var stream=Fixture.Write(profile,rows);return parser.Parse(stream,"fixture"+extension,profile.SourceCode,p??policy);}
+{using var stream=Fixture.Write(profile,rows);return parser.Parse(stream,"fixture"+extension,profile.SourceCode,p??policy,profileCode:profile.Code);}
 foreach(var profile in FinanceSourceProfiles.All)
 {
  var rows=Fixture.Rows(profile);var parsed=Parse(profile,rows);
@@ -50,6 +50,12 @@ s[supplier.DataStart][26]=new("unexpected moved Payee");Check(Parse(supplier,s).
 s=Fixture.Rows(supplier);s[supplier.DataStart][24]=new("Y");good=Parse(supplier,s);Check(good.Errors==0&&good.DataRows==2&&good.Issues.Any(x=>x.Code=="VOID_PAYMENT"),"Supplier void Y retained and flagged");
 s=Fixture.Rows(supplier);s.Remove(supplier.DataStart+3);Check(Parse(supplier,s).Issues.Any(x=>x.Code=="FOOTER_MISSING"),"Truncated supplier missing End of Report blocked");
 s=Fixture.Rows(supplier);s[supplier.DataStart+4]=new(s[supplier.DataStart]);Check(Parse(supplier,s).Issues.Any(x=>x.Code=="DATA_AFTER_FOOTER"),"Supplier data after footer not silently dropped");
+// Both payment sources retain their V1 contract and add a separately frozen V2 contract.
+var newUsd=FinanceSourceProfiles.Get("EX_USD","EX_USD_WORKBOOK_V2");
+var newVnd=FinanceSourceProfiles.Get("EX_VND","EX_VND_WORKBOOK_V2");
+Check(newUsd.Width==7 && newUsd.HeaderStart==1 && newUsd.DataStart==2 && newUsd.Fields[3].Property=="BankReference" && newUsd.Fields[6].Property=="AfsPaymentReference", "USD V2 exact 7-column contract");
+Check(newVnd.Width==6 && newVnd.Fields.Length==6 && newVnd.Fields[5].Property=="AfsPaymentReference", "VND V2 exact 6-column contract");
+Check(FinanceSourceProfiles.Get("EX_USD").Code=="EX_USD_WORKBOOK_V1" && FinanceSourceProfiles.Get("EX_VND").Code=="EX_VND_WORKBOOK_V1", "Legacy Finance V1 contract retained");
 var usd=FinanceSourceProfiles.Get("EX_USD");var u=Fixture.Rows(usd);u[usd.DataStart][3]=new("37029.5","n","40398-3368.5");good=Parse(usd,u);
 Check(good.Errors==0&&(decimal?)good.Rows[0].Line!["InvoiceAmount"]==37029.5m&&good.Issues.Any(x=>x.Code=="FORMULA_CACHED_VALUE"),"USD amount cache allowed explicitly with warning");
 Check(Parse(usd,u,policy with{AllowCachedAmountFormulas=false}).Issues.Any(x=>x.Code=="FORMULA_UNSUPPORTED"),"USD cached formula policy false rejects it");
@@ -74,6 +80,27 @@ if(sampleIndex>=0)
   using(var stream=Fixture.Write(p,rows))using(var file=File.Create(Path.Combine(folder,p.SourceCode+"_02_bad_date.xlsx")))stream.CopyTo(file);
  }
  Console.WriteLine("Synthetic samples written (no real financial data).");
+}
+// Optional repeatable verification against the two new user-provided workbooks.
+var v2Index=Array.IndexOf(args,"--payment-v2-real-dir");
+if(v2Index>=0)
+{
+    var directory=Path.GetFullPath(args[v2Index+1]);
+    foreach(var (profile,fileName,expected) in new[]{
+        (newVnd,"Payment_Input_VND.xlsx",5),
+        (newUsd,"Payment_Input_USD.xlsx",458)})
+    {
+        using var input=File.OpenRead(Path.Combine(directory,fileName));
+        var parsed=parser.Parse(input,fileName,profile.SourceCode,policy,profileCode:profile.Code);
+        foreach(var issue in parsed.Issues.Where(x=>x.Severity=="ERROR").Take(10))
+            Console.WriteLine($"{profile.Code} ERROR {issue.Code} row={issue.RecordNumber} col={issue.Column}: {issue.Message}");
+        Check(parsed.Errors==0 && parsed.DataRows==expected && parsed.Rows.Count(r=>r.Line is not null)==expected,
+            profile.Code+" real source row count and typed validation");
+        var first=parsed.Rows.First(r=>r.Line is not null).Line!;
+        if(profile.SourceCode=="EX_VND")Check(!first.ContainsKey("BankPaymentReference"),"VND V2 removed column stays unmapped, not fabricated");
+        else Check(!first.ContainsKey("PoNumber") && !first.ContainsKey("CustomsDeclaration"),"USD V2 removed columns stay unmapped, not fabricated");
+        Console.WriteLine($"{profile.Code}: rows={parsed.DataRows}, errors={parsed.Errors}, warnings={parsed.Warnings}");
+    }
 }
 var realIndex=Array.IndexOf(args,"--real-dir");
 if(realIndex>=0)

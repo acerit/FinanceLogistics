@@ -20,9 +20,11 @@ public sealed class ParsedFinanceFile
 public sealed class FinanceFileParser
 {
     private static readonly CultureInfo Inv=CultureInfo.InvariantCulture;
-    public ParsedFinanceFile Parse(Stream stream,string fileName,string sourceCode,FinanceParsePolicy policy,CancellationToken ct=default)
+    public ParsedFinanceFile Parse(Stream stream,string fileName,string sourceCode,FinanceParsePolicy policy,
+        CancellationToken ct=default,string? profileCode=null)
     {
-        var p=FinanceSourceProfiles.Get(sourceCode);var result=new ParsedFinanceFile();
+        var p=profileCode is null ? FinanceSourceProfiles.Get(sourceCode) : FinanceSourceProfiles.Get(sourceCode,profileCode);
+        var result=new ParsedFinanceFile();
         try
         {
             if(Path.GetExtension(fileName).ToLowerInvariant()!=".xlsx")throw new InvalidDataException("Profile requires native XLSX.");
@@ -37,13 +39,13 @@ public sealed class FinanceFileParser
                 if(cells.Values.All(x=>string.IsNullOrWhiteSpace(x.Value)&&x.Raw.Formula is null))continue;
                 var raw=cells.OrderBy(x=>x.Key).Select(x=>x.Value.Raw).ToArray();
                 string? At(int col)=>cells.TryGetValue(col,out var x)?x.Value?.Trim():null;
-                void Issue(string severity,string code,FinanceField? field,string message)=>result.Issues.Add(new(severity,code,field?.Header,message,record,p.Sheet));
+                void Issue(string severity,string code,FinanceField? field,string message)=>result.Issues.Add(new(severity,code,field?.Header,message,record,book.SheetName));
                 // Only this exact Oracle subtotal/footer structure is skipped as a transaction.
                 if(p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&At(17)=="Subtotal :"
                     &&cells.All(x=> x.Key is 17 or 18 or 19 or 20 || string.IsNullOrWhiteSpace(x.Value.Value)&&x.Value.Raw.Formula is null)
                     &&new[]{18,19,20}.All(c=>cells.TryGetValue(c,out var v)&&v.Raw.Formula is null&&v.Type=="n"&&TryExactDecimal(v.Value,out _)))
                 {
-                    result.Rows.Add(new(record,p.Sheet,raw,"SUBTOTAL",null));subtotals++;
+                    result.Rows.Add(new(record,book.SheetName,raw,"SUBTOTAL",null));subtotals++;
                     if(ended)Issue("ERROR","DATA_AFTER_FOOTER",null,"Có dòng sau End of Report.");
                     continue;
                 }
@@ -51,7 +53,7 @@ public sealed class FinanceFileParser
                     &&cells.All(x=>x.Key==1 || string.IsNullOrWhiteSpace(x.Value.Value)&&x.Value.Raw.Formula is null)
                     &&cells[1].Raw.Formula is null)
                 {
-                    result.Rows.Add(new(record,p.Sheet,raw,"FOOTER",null));
+                    result.Rows.Add(new(record,book.SheetName,raw,"FOOTER",null));
                     if(ended)Issue("ERROR","DUPLICATE_FOOTER",null,"End of Report bị lặp.");ended=true;continue;
                 }
                 if(result.DataRows>=policy.MaxRows){result.Issues.Add(new("ERROR","ROW_LIMIT",null,"Vượt giới hạn dòng; không được xác nhận kết quả đang đọc dở."));break;}
@@ -139,14 +141,14 @@ public sealed class FinanceFileParser
                 {if(status=="Y")Issue("WARNING","VOID_PAYMENT",p.Fields.Single(x=>x.Property=="VoidStatus"),"Thanh toán có Void Status=Y; giữ dòng, chưa tính vào báo cáo cho đến khi chốt quy tắc void.");else if(status!="N")Issue("WARNING","UNKNOWN_VOID_STATUS",null,"Trạng thái void khác N/Y cần Finance kiểm tra.");}
                 if(p.SourceCode=="AP_REPORT"&&values.GetValueOrDefault("InvoiceStatus") is string invStatus&&invStatus!="Validated")
                     Issue("WARNING","INVOICE_STATUS_REVIEW",p.Fields.Last(),"Hóa đơn chưa ở trạng thái Validated; giữ dữ liệu, kiểm tra quy tắc báo cáo.");
-                if(p.SourceCode=="EX_USD"&&(values.GetValueOrDefault("PoNumber") is null||values.GetValueOrDefault("CustomsDeclaration") is null))
+                if(p.Code=="EX_USD_WORKBOOK_V1"&&(values.GetValueOrDefault("PoNumber") is null||values.GetValueOrDefault("CustomsDeclaration") is null))
                     Issue("WARNING","LINK_DATA_MISSING",null,"Thiếu PO hoặc tờ khai; giữ trống, chưa coi là đối chiếu xong.");
                 var references=p.SourceCode=="EX_USD"?new[]{"PoNumber","CustomsDeclaration"}:p.SourceCode=="EX_VND"?new[]{"InvoiceReference"}:Array.Empty<string>();
                 if(references.Any(x=>values.GetValueOrDefault(x) is string v&&v.IndexOfAny([',','/',';'])>=0))
                     Issue("WARNING","REFERENCE_NEEDS_REVIEW",null,"Tham chiếu chứa dấu phân cách; giữ nguyên chuỗi, không tự tách hóa đơn/PO.");
                 var signature=PoProfile.Serialize(p.Fields.Select(f=>values.GetValueOrDefault(f.Property)).ToArray());
                 if(seen.TryGetValue(signature,out var previous))Issue("WARNING","DUPLICATE_ROW",null,$"Nội dung chuẩn hóa giống dòng {previous}; vẫn giữ cả hai dòng, không tự khử trùng.");else seen[signature]=record;
-                result.Rows.Add(new(record,p.Sheet,raw,"DATA",result.Errors==errorsBefore?values:null));
+                result.Rows.Add(new(record,book.SheetName,raw,"DATA",result.Errors==errorsBefore?values:null));
             }
             if(p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&!ended)result.Issues.Add(new("ERROR","FOOTER_MISSING",null,"Thiếu End of Report; kiểm tra file Oracle bị cắt dở."));
             if(subtotals>0)result.Issues.Add(new("INFO","CONTROL_ROWS_PRESERVED",null,$"Giữ {subtotals} dòng Subtotal và footer trong raw; không ghi chúng vào bảng giao dịch."));

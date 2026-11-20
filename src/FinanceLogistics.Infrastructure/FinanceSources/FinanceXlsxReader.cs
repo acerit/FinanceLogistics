@@ -8,7 +8,7 @@ using FinanceLogistics.Application.Imports;
 namespace FinanceLogistics.Infrastructure.FinanceSources;
 
 internal sealed record FinanceCell(PoCellDto Raw, string? EffectiveFormula, bool FormulaSupported, string? Value, string Type);
-internal sealed record FinanceWorkbook(bool Date1904, SortedDictionary<int, Dictionary<int, FinanceCell>> Rows);
+internal sealed record FinanceWorkbook(bool Date1904, SortedDictionary<int, Dictionary<int, FinanceCell>> Rows, string SheetName);
 
 // Reads XLSX values and formula caches only. Never runs Excel, macros, external links or formulas.
 internal static class FinanceXlsxReader
@@ -59,7 +59,16 @@ internal static class FinanceXlsxReader
         if(zip.Entries.Count>2000||zip.Entries.Sum(x=>x.Length)>50L*1024*1024||zip.Entries.Select(x=>x.FullName).Distinct().Count()!=zip.Entries.Count)
             throw new InvalidDataException("XLSX expansion/duplicate-part limit.");
         var book=Xml(zip,"xl/workbook.xml");var sheets=book.Root?.Element(S+"sheets")?.Elements(S+"sheet").ToArray()??[];
-        if(sheets.Length!=1||(string?)sheets[0].Attribute("name")!=profile.Sheet)throw new InvalidDataException($"Expected one sheet named {profile.Sheet}.");
+        if(sheets.Length!=1 || (string?)sheets[0].Attribute("state") is not (null or "visible"))
+            throw new InvalidDataException("Expected exactly one visible worksheet.");
+        var actualSheet=(string?)sheets[0].Attribute("name")??"";
+        // V2 accepts the company's year-based tab names without recompilation in 2027+.
+        // Only the exact 6/7-column header layout is authoritative; other sources stay strict.
+        var dynamicSheet=profile.Code is "EX_USD_WORKBOOK_V2" or "EX_VND_WORKBOOK_V2";
+        var currency=profile.SourceCode=="EX_USD"?"USD":"VND";
+        if(!dynamicSheet && actualSheet!=profile.Sheet || dynamicSheet &&
+            !Regex.IsMatch(actualSheet,@"^20[0-9]{2} "+currency+"$",RegexOptions.CultureInvariant))
+            throw new InvalidDataException($"Unexpected worksheet name: {actualSheet}.");
         var links=Xml(zip,"xl/_rels/workbook.xml.rels").Root?.Elements(P+"Relationship").ToArray()??[];
         var selected=links.Where(x=>(string?)x.Attribute("Id")== (string?)sheets[0].Attribute(R+"id")).ToArray();
         if(selected.Length!=1||(string?)selected[0].Attribute("TargetMode")=="External"||(string?)selected[0].Attribute("Type")!=R.NamespaceName+"/worksheet")throw new InvalidDataException();
@@ -119,6 +128,6 @@ internal static class FinanceXlsxReader
             }
             rows.Add(r,cells);
         }
-        return new(epoch is "1" or "true",rows);
+        return new(epoch is "1" or "true",rows,actualSheet);
     }
 }

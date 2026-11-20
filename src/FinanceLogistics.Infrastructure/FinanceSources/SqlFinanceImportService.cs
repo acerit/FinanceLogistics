@@ -12,7 +12,9 @@ namespace FinanceLogistics.Infrastructure.FinanceSources;
 
 public sealed partial class SqlFinanceImportService(PoDatabase database, LocalPoFileStorage files, FinanceSourceProfile definition) : IFinanceSourceImportService
 {
-    private bool Supports(string json) => FinanceSourcePolicy.Supports(definition, json);
+    private FinanceSourceProfile? MatchingProfile(string json) => FinanceSourceProfiles.All
+        .FirstOrDefault(p => p.SourceCode == definition.SourceCode && FinanceSourcePolicy.Supports(p, json));
+    private bool Supports(string json) => MatchingProfile(json) is not null;
     internal const string RequirementSql = """
         SELECT r.*,p.Status AS PeriodStatus,p.StartDate,p.EndDateExclusive
         FROM ingest.SubmissionRequirement r JOIN cfg.ReportingPeriod p ON p.PeriodId=r.PeriodId
@@ -49,9 +51,11 @@ public sealed partial class SqlFinanceImportService(PoDatabase database, LocalPo
             SELECT TemplateVersionId,VersionNo,DefinitionJson FROM cfg.TemplateVersion
             WHERE SourceCode=@source AND Status='APPROVED' ORDER BY VersionNo DESC;
             """, null, ("@source", definition.SourceCode));
-        return (await cmd.RowsAsync(ct)).Where(x => Supports(x.Text("DefinitionJson")))
-            .Select(x => new PoTemplateDto(PoProfile.Id(x.Long("TemplateVersionId")), x.Int("VersionNo"),
-                PoProfile.ProfileCode(x.Text("DefinitionJson")), definition.Headers)).ToArray();
+        return (await cmd.RowsAsync(ct))
+            .Select(row => (Row: row, Profile: MatchingProfile(row.Text("DefinitionJson"))))
+            .Where(x => x.Profile is not null)
+            .Select(x => new PoTemplateDto(PoProfile.Id(x.Row.Long("TemplateVersionId")), x.Row.Int("VersionNo"),
+                x.Profile!.Code, x.Profile.Headers)).ToArray();
     }
 
     public async Task<UploadPoResult> UploadAsync(UploadPoCommand command, Stream content, CancellationToken ct)

@@ -33,8 +33,10 @@ public sealed partial class SqlFinanceJobProcessor(PoDatabase database, LocalPoF
                 if (await update.ExecuteNonQueryAsync(work.Token) != 1) throw new InvalidOperationException("Job state/lease changed.");
             await using var identify=c.Command("SELECT SourceCode FROM ingest.ImportBatch WHERE BatchId=@batch;",null,("@batch",lease.BatchId));
             var source=Convert.ToString(await identify.ExecuteScalarAsync(work.Token))??"";
-            var profile=FinanceSourceProfiles.Get(source);
             var batch=await factory.For(source).BatchAsync(c,lease.BatchId,work.Token);
+            using var options=JsonDocument.Parse(batch.Text("ParsingOptionsJson"));
+            var profileCode=options.RootElement.GetProperty("profile").GetString()??"";
+            var profile=FinanceSourceProfiles.Get(source,profileCode);
             var policy=FinanceSourcePolicy.Frozen(batch.Text("ParsingOptionsJson"),profile);
             await using var stream = await files.OpenReadAsync(batch.Text("StorageKey"), work.Token);
             var hash = await SHA256.HashDataAsync(stream, work.Token);
@@ -47,7 +49,7 @@ public sealed partial class SqlFinanceJobProcessor(PoDatabase database, LocalPoF
             else
             {
                 stream.Position = 0;
-                parsed = await Task.Run(() => parser.Parse(stream, batch.Text("OriginalName"), source, policy, work.Token), work.Token);
+                parsed = await Task.Run(() => parser.Parse(stream, batch.Text("OriginalName"), source, policy, work.Token, profile.Code), work.Token);
             }
             work.Token.ThrowIfCancellationRequested();
             await SaveResultAsync(lease, profile, parsed, work.Token);

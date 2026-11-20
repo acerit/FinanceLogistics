@@ -42,10 +42,11 @@ public sealed partial class SqlFinanceImportService
         var settings = options.RootElement;
         var profile = settings.GetProperty("profile").GetString()!;
         var periodMode = settings.TryGetProperty("periodMode", out var mode) ? mode.GetString()! : PoProfile.SelectedMonth;
+        var batchProfile=FinanceSourceProfiles.Get(definition.SourceCode,profile);
         return new(PoProfile.Id(batchId), PoProfile.Id(b.Long("RequirementId")), b.Int("VersionNo"), b.Text("Status"),
             b.Text("OriginalName"), b.Int("TotalRows"), b.Int("ErrorCount"), b.Int("WarningCount"), PoProfile.Utc(b.Date("UploadedAtUtc")),
             b["ActiveBatchId"] is long active && active == batchId, b.Maybe("ActiveBatchId"), Convert.ToBase64String(b.Bytes("RequirementRowVersion")),
-            b.Text("PeriodStatus"), b.Maybe("JobStatus"), b.Maybe("JobErrorCode"), b.Int("JobAttempts"), definition.Headers,
+            b.Text("PeriodStatus"), b.Maybe("JobStatus"), b.Maybe("JobErrorCode"), b.Int("JobAttempts"), batchProfile.Headers,
             profile, periodMode,
             b["CoverageStart"] is DateTime first ? first.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null,
             b["CoverageEnd"] is DateTime last ? last.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null);
@@ -68,8 +69,11 @@ public sealed partial class SqlFinanceImportService
     }
     public async Task<PoPage<FinancePreviewRowDto>> RowsAsync(long batchId,int page,CancellationToken ct)
     {
-        var offset=Offset(page);await using var c=await database.OpenAsync(ct);await BatchAsync(c,batchId,ct);
-        var fields=string.Join(",",definition.Fields.Select(f=>f.Kind==FinanceFieldKind.Number
+        var offset=Offset(page);await using var c=await database.OpenAsync(ct);
+        var batch=await BatchAsync(c,batchId,ct);
+        using var options=JsonDocument.Parse(batch.Text("ParsingOptionsJson"));
+        var batchProfile=FinanceSourceProfiles.Get(definition.SourceCode,options.RootElement.GetProperty("profile").GetString()??"");
+        var fields=string.Join(",",batchProfile.Fields.Select(f=>f.Kind==FinanceFieldKind.Number
             ? $"CONVERT(varchar(80),p.[{f.Property}]) AS [{f.Property}]" : $"p.[{f.Property}]"));
         // Table/column identifiers come exclusively from the compiled, whitelisted profiles.
         await using var cmd=c.Command($"""
@@ -85,7 +89,7 @@ public sealed partial class SqlFinanceImportService
         return new(page,PageSize,rows.FirstOrDefault()?.Int("Total")??0,rows.Select(r=>{
             var raw=JsonSerializer.Deserialize<FinanceRawPayload>(r.Text("CellsJson"),PoProfile.Json)??throw new InvalidDataException("Missing raw payload.");
             return new FinancePreviewRowDto(r.Int("RecordNumber"),r.Text("SheetName"),raw.Kind,raw.Cells,
-                r["SourceLineId"] is null?null:definition.Fields.Select(f=>Format(f,r[f.Property])).ToArray());
+                r["SourceLineId"] is null?null:batchProfile.Fields.Select(f=>Format(f,r[f.Property])).ToArray());
         }).ToArray());
     }
     public async Task<PoPage<PoIssueDto>> IssuesAsync(long batchId, int page, CancellationToken ct, string? issueCode = null)

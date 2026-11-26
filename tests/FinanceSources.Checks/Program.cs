@@ -81,25 +81,96 @@ if(sampleIndex>=0)
  }
  Console.WriteLine("Synthetic samples written (no real financial data).");
 }
-// Optional repeatable verification against the two new user-provided workbooks.
-var v2Index=Array.IndexOf(args,"--payment-v2-real-dir");
-if(v2Index>=0)
+// Payment V2 regression: original and small fixtures.
+var smallIndex = Array.IndexOf(args, "--payment-v2-small-dir");
+var realV2Index = Array.IndexOf(args, "--payment-v2-real-dir");
+
+if (smallIndex >= 0 && realV2Index >= 0)
 {
-    var directory=Path.GetFullPath(args[v2Index+1]);
-    foreach(var (profile,fileName,expected) in new[]{
-        (newVnd,"Payment_Input_VND.xlsx",5),
-        (newUsd,"Payment_Input_USD.xlsx",458)})
+    throw new ArgumentException(
+        "Use only one Payment V2 regression mode.");
+}
+
+var v2Index = smallIndex >= 0 ? smallIndex : realV2Index;
+
+if (v2Index >= 0)
+{
+    if (v2Index + 1 >= args.Length)
     {
-        using var input=File.OpenRead(Path.Combine(directory,fileName));
-        var parsed=parser.Parse(input,fileName,profile.SourceCode,policy,profileCode:profile.Code);
-        foreach(var issue in parsed.Issues.Where(x=>x.Severity=="ERROR").Take(10))
-            Console.WriteLine($"{profile.Code} ERROR {issue.Code} row={issue.RecordNumber} col={issue.Column}: {issue.Message}");
-        Check(parsed.Errors==0 && parsed.DataRows==expected && parsed.Rows.Count(r=>r.Line is not null)==expected,
-            profile.Code+" real source row count and typed validation");
-        var first=parsed.Rows.First(r=>r.Line is not null).Line!;
-        if(profile.SourceCode=="EX_VND")Check(!first.ContainsKey("BankPaymentReference"),"VND V2 removed column stays unmapped, not fabricated");
-        else Check(!first.ContainsKey("PoNumber") && !first.ContainsKey("CustomsDeclaration"),"USD V2 removed columns stay unmapped, not fabricated");
-        Console.WriteLine($"{profile.Code}: rows={parsed.DataRows}, errors={parsed.Errors}, warnings={parsed.Warnings}");
+        throw new ArgumentException(
+            "Payment V2 fixture directory is required.");
+    }
+
+    var directory = Path.GetFullPath(args[v2Index + 1]);
+
+    var expectedUsdRows = smallIndex >= 0 ? 8 : 458;
+
+    foreach (var (profile, fileName, expected) in new[]
+    {
+        (newVnd, "Payment_Input_VND.xlsx", 5),
+        (newUsd, "Payment_Input_USD.xlsx", expectedUsdRows)
+    })
+    {
+        using var input = File.OpenRead(
+            Path.Combine(directory, fileName));
+
+        var parsed = parser.Parse(
+            input,
+            fileName,
+            profile.SourceCode,
+            policy,
+            profileCode: profile.Code);
+
+        var typedCount = parsed.Rows.Count(
+            r => r.Line is not null);
+
+        // Print diagnostics before assertions.
+        Console.WriteLine(
+            $"DIAGNOSTIC: {profile.Code} | " +
+            $"Expected={expected} | " +
+            $"Raw={parsed.Rows.Count} | " +
+            $"Data={parsed.DataRows} | " +
+            $"Typed={typedCount} | " +
+            $"Errors={parsed.Errors} | " +
+            $"Warnings={parsed.Warnings}");
+
+        foreach (var issue in parsed.Issues
+            .Where(x => x.Severity == "ERROR")
+            .Take(10))
+        {
+            Console.WriteLine(
+                $"{profile.Code} ERROR {issue.Code} " +
+                $"row={issue.RecordNumber} " +
+                $"col={issue.Column}: {issue.Message}");
+        }
+
+        Check(
+            parsed.Errors == 0 &&
+            parsed.DataRows == expected &&
+            typedCount == expected,
+            profile.Code +
+            " real source row count and typed validation");
+
+        var first = parsed.Rows
+            .First(r => r.Line is not null).Line!;
+
+        if (profile.SourceCode == "EX_VND")
+        {
+            Check(
+                !first.ContainsKey("BankPaymentReference"),
+                "VND V2 removed column stays unmapped, not fabricated");
+        }
+        else
+        {
+            Check(
+                !first.ContainsKey("PoNumber") &&
+                !first.ContainsKey("CustomsDeclaration"),
+                "USD V2 removed columns stay unmapped, not fabricated");
+        }
+
+        Console.WriteLine(
+            $"{profile.Code}: rows={parsed.DataRows}, " +
+            $"errors={parsed.Errors}, warnings={parsed.Warnings}");
     }
 }
 var realIndex=Array.IndexOf(args,"--real-dir");

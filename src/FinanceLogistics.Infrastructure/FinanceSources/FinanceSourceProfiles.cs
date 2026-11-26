@@ -16,7 +16,7 @@ public static class FinanceSourceProfiles
     public static FinanceSourceProfile Get(string source) => All.FirstOrDefault(x => x.SourceCode == source)
         ?? throw new PoImportFault(404, "FINANCE_SOURCE_NOT_FOUND", "Nguồn Finance không được hỗ trợ ở màn hình này.");
     public static FinanceSourceProfile Get(string source, string profileCode) =>
-        All.SingleOrDefault(x => x.SourceCode == source && x.Code == profileCode)
+        Registered.SingleOrDefault(x => x.SourceCode == source && x.Code == profileCode)
         ?? throw new PoImportFault(409, "FINANCE_PROFILE_UNSUPPORTED", "Profile Finance của batch không được bộ đọc hiện tại hỗ trợ.");
     public static readonly FinanceSourceProfile[] All = [
         new("RECEIPT_APPLICATION", "RA_ORACLE_XXARR019_V1", "in", 28, 28, 29, 29, "ReceiptApplicationLine", "ApplyDate", [
@@ -147,4 +147,11 @@ public static class FinanceSourceProfiles
             new("AfsPaymentReference", "Chứng từ thanh toán AFS", 6, FinanceFieldKind.Identifier, 200, false, 6),
         ]),
     ];
+    public const string MonthlyRaCode = "RA_ORACLE_XXARR019_V2_MONTHLY";
+    // Same physical layout, different mandatory business date. Never mutate V1.
+    public static readonly FinanceSourceProfile MonthlyRa = All.Single(p=>p.SourceCode=="RECEIPT_APPLICATION") with {
+        Code=MonthlyRaCode, CoverageProperty="ApplyGlDate",
+        Fields=All.Single(p=>p.SourceCode=="RECEIPT_APPLICATION").Fields.Select(f=>f.Property=="ApplyGlDate" ? f with { Required=true } : f).ToArray()
+    };
+    public static IEnumerable<FinanceSourceProfile> Registered => All.Append(MonthlyRa);
 }

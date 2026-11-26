@@ -15,7 +15,7 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
 public static class TradeSourceProfiles {
  public const int MaxRows=10000; public const long MaxBytes=10*1024*1024;
  public static TradeSourceProfile Get(string source)=>All.SingleOrDefault(p=>p.SourceCode==source)??throw new PoImportFault(404,"TRADE_SOURCE_NOT_SUPPORTED","Nguồn chưa có mẫu được triển khai.");
- public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
+ public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
  private static readonly TradeSourceProfile[] Original=[
 new("OTHER_IMPORT_6000","OTHER_IMPORT_6000_WORKBOOK_V1","6000","báo cáo OTHER NHẬP khẩu 2026","OtherTradeLine","DeclarationDate",false,[
  new("SourceCodeText","Souce",1,TradeFieldKind.Text,4000,false,false),
@@ -212,6 +212,26 @@ private static TradeSourceProfile RealXkProfile(TradeSourceProfile old)
                 : p.Fields
         })
         .ToArray();
+    // Version 5 changes coverage and, for Other Export, the physical workbook contract.
+    public static readonly TradeSourceProfile[] MonthlyV5 = HeaderOneV4.Where(p=>!p.IsVerbatim).Select(p=> {
+        var coverage=p.SourceCode.StartsWith("XK_") ? "CreatedDate" : p.SourceCode.StartsWith("OTHER_IMPORT_") ? "ReceiptDate" : "InvoiceDate";
+        var fields=p.Fields;
+        if(p.SourceCode.StartsWith("OTHER_EXPORT_")) {
+            var original=All.Single(x=>x.SourceCode==p.SourceCode);
+            fields=Choose(original,p.Code,p.Sheet,1,new[] {
+                ("SourceCodeText","Source"),("TransactionType","TYPE OF TRANSACTION"),("VendorName","Vendor Name"),
+                ("InvoiceNumber","Invoice No."),("InvoiceDate","Invoice date"),("Quantity","Export QTY"),
+                ("DeclarationUnitPrice","Unit Price in declaration form"),("TotalAmount","Total amount"),("Currency","Currency"),
+                ("DeclarationRate","Exchange rate (declaration form)"),("VndAmount","VND amount convert"),("PartNumber","Part No"),
+                ("LineDescription","Line Description"),("AwbNumber","AWB"),("DeclarationNumber","Declaration No"),
+                ("DeclarationDate","Declaration date"),("DeclarationType","Declaration type"),("Freight","Cước vận chuyển"),
+                ("TaxableAmount","Trị giá tính thuế"),("SourceUserCreate","User create")
+            }).Fields;
+        }
+        // Preserve other mandatory fields from the existing contract; also require the new coverage field.
+        return p with { Code=p.SourceCode+"_HEADER1_V5_MONTHLY", SchemaVersion=5, CoverageProperty=coverage,
+            Fields=fields.Select(f=>f.Property==coverage ? f with { Required=true } : f).ToArray() };
+    }).ToArray();
     private static TradeSourceProfile Choose(TradeSourceProfile basis,string code,string sheet,int row,
        (string Property,string Header)[] layout)
     {

@@ -18,12 +18,21 @@ public sealed partial class SqlTradeImportService
     }
     internal async Task<Dictionary<string, object?>> BatchAsync(SqlConnection c, long id, CancellationToken ct)
     {
+        var monthly = TradeSourceProfiles.MonthlyV5.SingleOrDefault(p=>p.SourceCode==definition.SourceCode);
+        // Both column names and profile identifier come exclusively from compiled profiles.
+        string Coverage(string aggregate)
+        {
+            if(definition.IsVerbatim)return "CAST(NULL AS date)";
+            var legacy=$"(SELECT {aggregate}([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId)";
+            return monthly is null ? legacy
+                : $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile')='{monthly.Code}' THEN (SELECT {aggregate}([{monthly.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END";
+        }
         await using var cmd = c.Command($"""
             SELECT b.*,f.OriginalName,f.StorageKey,f.MediaType,f.Sha256,
                    r.ActiveBatchId,r.RowVersion AS RequirementRowVersion,r.PeriodId,
                    p.Status AS PeriodStatus,
-                   {(definition.IsVerbatim ? "CAST(NULL AS date)" : $"(SELECT MIN([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId)")} AS CoverageStart,
-                   {(definition.IsVerbatim ? "CAST(NULL AS date)" : $"(SELECT MAX([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId)")} AS CoverageEnd,
+                   {Coverage("MIN")} AS CoverageStart,
+                   {Coverage("MAX")} AS CoverageEnd,
                    j.Status AS JobStatus,j.LastErrorCode AS JobErrorCode,j.AttemptCount AS JobAttempts
             FROM ingest.ImportBatch b JOIN ingest.StoredFile f ON f.FileId=b.FileId
             JOIN ingest.SubmissionRequirement r ON r.RequirementId=b.RequirementId
@@ -149,8 +158,11 @@ public sealed partial class SqlTradeImportService
     {
         await using var c=await database.OpenAsync(ct);
         var req=await RequirementAsync(c,requirementId,ct);
-        var policy=TradeSourcePolicy.Resolve(req.Text("PolicySnapshotJson"),DateOnly.FromDateTime(req.Date("StartDate")),DateOnly.FromDateTime(req.Date("EndDateExclusive")),definition);
-        return new("SNAPSHOT",policy.PeriodMode,definition.CoverageProperty,policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));
+        using var snapshot=JsonDocument.Parse(req.Text("PolicySnapshotJson"));
+        var selected=snapshot.RootElement.TryGetProperty("requiredProfile",out var bound)
+            ? TradeSourceProfiles.Get(definition.SourceCode,bound.GetString()??"") : definition;
+        var policy=TradeSourcePolicy.Resolve(req.Text("PolicySnapshotJson"),DateOnly.FromDateTime(req.Date("StartDate")),DateOnly.FromDateTime(req.Date("EndDateExclusive")),selected);
+        return new("SNAPSHOT",policy.PeriodMode,selected.CoverageProperty,policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));
     }
     public async Task<IReadOnlyList<PoPeriodDto>> PeriodsAsync(CancellationToken ct)
     {

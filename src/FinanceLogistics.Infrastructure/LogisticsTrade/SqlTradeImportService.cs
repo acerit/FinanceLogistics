@@ -112,7 +112,7 @@ public sealed partial class SqlTradeImportService(PoDatabase database, LocalPoFi
             limits = PoProfile.Limits(req.Text("PolicySnapshotJson"));
             if (stored.SizeBytes > limits.Bytes) throw new PoImportFault(413, "FILE_TOO_LARGE", "Dung lượng vượt chính sách kỳ.");
             var policy = TradeSourcePolicy.Resolve(req.Text("PolicySnapshotJson"), DateOnly.FromDateTime(req.Date("StartDate")), DateOnly.FromDateTime(req.Date("EndDateExclusive")), selectedProfile);
-            var options = PoProfile.Serialize(new { profile, sourceCode=definition.SourceCode, scopeCode=definition.ScopeCode, coverageProperty=definition.CoverageProperty, dateTextCentury=2000, periodMode=policy.PeriodMode, maxRows=limits.Rows,
+            var options = PoProfile.Serialize(new { profile, sourceCode=definition.SourceCode, scopeCode=definition.ScopeCode, coverageProperty=selectedProfile.CoverageProperty, dateTextCentury=2000, periodMode=policy.PeriodMode, maxRows=limits.Rows,
                 startDate=policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 endDateExclusive=policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 allowCachedAmountFormulas=policy.AllowCachedAmountFormulas,

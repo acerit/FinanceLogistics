@@ -12,7 +12,7 @@ namespace FinanceLogistics.Infrastructure.FinanceSources;
 
 public sealed partial class SqlFinanceImportService(PoDatabase database, LocalPoFileStorage files, FinanceSourceProfile definition) : IFinanceSourceImportService
 {
-    private FinanceSourceProfile? MatchingProfile(string json) => FinanceSourceProfiles.All
+    private FinanceSourceProfile? MatchingProfile(string json) => FinanceSourceProfiles.Registered
         .FirstOrDefault(p => p.SourceCode == definition.SourceCode && FinanceSourcePolicy.Supports(p, json));
     private bool Supports(string json) => MatchingProfile(json) is not null;
     internal const string RequirementSql = """
@@ -114,6 +114,8 @@ public sealed partial class SqlFinanceImportService(PoDatabase database, LocalPo
             limits = PoProfile.Limits(req.Text("PolicySnapshotJson"));
             if (stored.SizeBytes > limits.Bytes) throw new PoImportFault(413, "FILE_TOO_LARGE", "Dung lượng vượt chính sách kỳ.");
             var policy = FinanceSourcePolicy.Resolve(req.Text("PolicySnapshotJson"), DateOnly.FromDateTime(req.Date("StartDate")), DateOnly.FromDateTime(req.Date("EndDateExclusive")));
+            var selectedProfile = FinanceSourceProfiles.Get(definition.SourceCode,profile);
+            FinanceSourcePolicy.RequireMonthlyProfile(req.Text("PolicySnapshotJson"),selectedProfile,policy);
             var options = PoProfile.Serialize(new { profile, sourceCode=definition.SourceCode, periodMode=policy.PeriodMode, maxRows=limits.Rows,
                 startDate=policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 endDateExclusive=policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),

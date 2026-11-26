@@ -29,11 +29,22 @@ public static class FinanceSourcePolicy
         catch(Exception e) when(e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
         {throw new PoImportFault(409,"FINANCE_PERIOD_POLICY_REQUIRED","Chưa cấu hình cách nhận dữ liệu Finance theo tháng/lũy kế/phạm vi cụ thể. Không tự suy đoán từ tên file.");}
     }
+    // Opt-in profile binding for new monthly requirements. Existing snapshots have no requiredProfile.
+    public static void RequireMonthlyProfile(string json, FinanceSourceProfile profile, FinanceParsePolicy policy)
+    {
+        using var d=JsonDocument.Parse(json); var r=d.RootElement;
+        var bound=r.TryGetProperty("requiredProfile",out var v);
+        if ((profile.Code==FinanceSourceProfiles.MonthlyRaCode && !bound)
+            || (bound && (v.ValueKind!=JsonValueKind.String || v.GetString()!=profile.Code || policy.PeriodMode!="SELECTED_MONTH")))
+            throw new PoImportFault(409,"MONTHLY_PROFILE_REQUIRED","Select the template assigned to this monthly requirement.");
+    }
     public static FinanceParsePolicy Frozen(string options,FinanceSourceProfile profile)
     {
         using var d=JsonDocument.Parse(options);var r=d.RootElement;
         if(r.GetProperty("sourceCode").GetString()!=profile.SourceCode||r.GetProperty("profile").GetString()!=profile.Code
             ||!Supports(profile,r.GetProperty("templateDefinition").GetRawText()))throw new InvalidOperationException("Frozen profile mismatch.");
+        if(profile.Code==FinanceSourceProfiles.MonthlyRaCode&&r.GetProperty("periodMode").GetString()!="SELECTED_MONTH")
+            throw new InvalidOperationException("Frozen monthly RA policy mismatch.");
         return new(r.GetProperty("periodMode").GetString()!,DateOnly.ParseExact(r.GetProperty("startDate").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
             DateOnly.ParseExact(r.GetProperty("endDateExclusive").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
             r.GetProperty("allowCachedAmountFormulas").GetBoolean(),r.GetProperty("maxRows").GetInt32());

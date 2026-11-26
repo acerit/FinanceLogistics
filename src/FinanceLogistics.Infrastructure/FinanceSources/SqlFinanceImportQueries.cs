@@ -18,12 +18,19 @@ public sealed partial class SqlFinanceImportService
     }
     internal async Task<Dictionary<string, object?>> BatchAsync(SqlConnection c, long id, CancellationToken ct)
     {
+        string Coverage(string aggregate)
+        {
+            var legacy=$"(SELECT {aggregate}([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId)";
+            return definition.SourceCode=="RECEIPT_APPLICATION"
+                ? $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile')='{FinanceSourceProfiles.MonthlyRaCode}' THEN (SELECT {aggregate}([ApplyGlDate]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END"
+                : legacy;
+        }
         await using var cmd = c.Command($"""
             SELECT b.*,f.OriginalName,f.StorageKey,f.MediaType,f.Sha256,
                    r.ActiveBatchId,r.RowVersion AS RequirementRowVersion,r.PeriodId,
                    p.Status AS PeriodStatus,
-                   (SELECT MIN([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) AS CoverageStart,
-                   (SELECT MAX([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) AS CoverageEnd,
+                   {Coverage("MIN")} AS CoverageStart,
+                   {Coverage("MAX")} AS CoverageEnd,
                    j.Status AS JobStatus,j.LastErrorCode AS JobErrorCode,j.AttemptCount AS JobAttempts
             FROM ingest.ImportBatch b JOIN ingest.StoredFile f ON f.FileId=b.FileId
             JOIN ingest.SubmissionRequirement r ON r.RequirementId=b.RequirementId

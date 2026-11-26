@@ -53,7 +53,7 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
         if(template is null)
             throw new PoImportFault(404,"TRADE_TEMPLATE_NOT_FOUND","Mẫu chưa được duyệt hoặc không thuộc nguồn/site này.");
         var selected=TradeSourceProfiles.Get(SourceCode,template.Profile);
-        var content=selected.SchemaVersion==4
+        var content=selected.SchemaVersion is 4 or 5
             ? FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build(selected.Sheet,selected.Fields.Select(f=>(f.Column,f.Header)))
             : selected.SchemaVersion==3
             ? FinanceLogistics.Api.Assets.RealV3BlankTemplate.Build(selected)
@@ -78,7 +78,8 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
         var chosenId=Convert.ToString(form.TemplateVersionId,CultureInfo.InvariantCulture);
         var chosen=(await Imports.TemplatesAsync(ct)).SingleOrDefault(t=>t.TemplateVersionId==chosenId);
         if(chosen is null)throw new PoImportFault(404,"TEMPLATE_NOT_FOUND","Mẫu không được duyệt cho nguồn/site này.");
-        if(!chosen.Profile.EndsWith("_HEADER1_V4",StringComparison.Ordinal))
+        var selected=TradeSourceProfiles.Get(SourceCode,chosen.Profile);
+        if(selected.HeaderRow!=1 || selected.SchemaVersion is not (4 or 5))
             throw new PoImportFault(409,"HEADER_ROW_ONE_REQUIRED","File nộp mới phải dùng template V4: header hàng 1, dữ liệu từ hàng 2.");
         await using var stream = form.File.OpenReadStream();
         var result = await Imports.UploadAsync(new(requirementId, form.TemplateVersionId,

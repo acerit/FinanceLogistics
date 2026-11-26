@@ -12,6 +12,25 @@ if(args.Contains("--inspect")){
  try{var p=args.Contains("--profile")?TradeSourceProfiles.Get(Arg("--source"),Arg("--profile")):TradeSourceProfiles.Get(Arg("--source"));var path=Arg("--file");using var s=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);var hash=Convert.ToHexString(SHA256.HashData(s));s.Position=0;var policy=Policy(p);if(args.Contains("--start"))policy=policy with{Start=DateOnly.ParseExact(Arg("--start"),"yyyy-MM-dd"),EndExclusive=DateOnly.ParseExact(Arg("--end-exclusive"),"yyyy-MM-dd")};var f=parser.Parse(s,Path.GetFileName(path),p.SourceCode,policy,default,p.Code);Console.WriteLine(JsonSerializer.Serialize(new{source=p.SourceCode,sha256=hash,profile=p.Code,raw=f.Rows.Count,totalRows=f.DataRows,typed=f.Rows.Count(r=>r.Line!=null),errors=f.Errors,warnings=f.Warnings,groups=f.Issues.GroupBy(i=>new{i.Severity,i.Code}).Select(g=>new{g.Key.Severity,g.Key.Code,count=g.Count()}),errorCells=f.Issues.Where(i=>i.Severity=="ERROR")},new JsonSerializerOptions{WriteIndented=true}));return f.Errors==0?0:2;}catch(Exception e)when(e is IOException or ArgumentException or PoImportFault){Console.Error.WriteLine("Inspection could not start: "+e.Message);return 1;}
 }
 if(args.Contains("--samples")){var dir=Arg("--samples");Directory.CreateDirectory(dir);foreach(var p in TradeSourceProfiles.All){var rows=Fixture.Rows(p);using(var s=Fixture.Write(p,rows))using(var f=File.Create(Path.Combine(dir,p.SourceCode+"_01_valid.xlsx")))s.CopyTo(f);if(p.IsVerbatim)rows[1][1]=new Cell("UNKNOWN PACK HEADER");else rows[2][p.Fields.First(x=>x.Kind==TradeFieldKind.Date).Column]=new Cell("31/02/2026");using(var s=Fixture.Write(p,rows))using(var f=File.Create(Path.Combine(dir,p.SourceCode+"_02_invalid.xlsx")))s.CopyTo(f);}return 0;}
+foreach(var p in TradeSourceProfiles.MonthlyV5){
+ var legacy=TradeSourceProfiles.HeaderOneV4.Single(x=>x.SourceCode==p.SourceCode);
+ var mp=new TradeParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1));
+ var rows=Fixture.Rows(p); var col=p.Fields.Single(x=>x.Property==p.CoverageProperty).Column;
+ var other=p.Fields.Single(x=>x.Property==legacy.CoverageProperty).Column;
+ rows[p.DataStart][other]=new Cell("31/01/2026"); rows[p.DataStart][col]=new Cell("01/02/2026");
+ ParsedTradeFile Read(){using var stream=Fixture.Write(p,rows);return parser.Parse(stream,"monthly.xlsx",p.SourceCode,mp,default,p.Code);}
+ Check(Read().Errors==0,p.Code+" correct business date accepted even when old date is outside month");
+ rows[p.DataStart][col]=new Cell("01/03/2026"); Check(Has(Read(),"WRONG_COVERAGE"),p.Code+" exclusive end rejected");
+ rows[p.DataStart][col]=new Cell(null); Check(Has(Read(),"REQUIRED"),p.Code+" required coverage date");
+ Check(legacy.CoverageProperty!=p.CoverageProperty,p.Code+" legacy coverage unchanged");
+ if(p.SourceCode.StartsWith("OTHER_EXPORT_")) Check(p.Fields.Length==20&&p.Fields[0].Header=="Source"&&p.Fields[4].Property=="InvoiceDate",p.Code+" exact 20 columns");
+ var json=JsonSerializer.Serialize(new{ingestionMode="SNAPSHOT",logisticsPeriodMode="SELECTED_MONTH",coverageProperty=p.CoverageProperty,dateTextCentury=2000,requiredProfile=p.Code});
+ Check(TradeSourcePolicy.Resolve(json,mp.Start,mp.EndExclusive,p)==mp,p.Code+" selected-month policy bound");
+ var definition=JsonSerializer.Serialize(new{profile=p.Code,schemaVersion=p.SchemaVersion,sheet=p.Sheet,headerRow=p.HeaderRow,headerPolicy="EXACT_NAMES",formulaPolicy=p.FormulaPolicy});
+ var frozen=JsonSerializer.Serialize(new{sourceCode=p.SourceCode,scopeCode=p.ScopeCode,profile=p.Code,coverageProperty=p.CoverageProperty,dateTextCentury=2000,periodMode=mp.PeriodMode,startDate="2026-02-01",endDateExclusive="2026-03-01",maxRows=mp.MaxRows,allowCachedAmountFormulas=true,formulaPolicy=p.FormulaPolicy,templateDefinition=JsonSerializer.Deserialize<JsonElement>(definition)});
+ Check(TradeSourcePolicy.Frozen(frozen,p)==mp,p.Code+" frozen policy roundtrip");
+ try{TradeSourcePolicy.Resolve(json,mp.Start,mp.EndExclusive,legacy);Check(false,p.Code+" rejects legacy profile");}catch(PoImportFault){Check(true,p.Code+" rejects legacy profile");}
+}
 foreach(var p in TradeSourceProfiles.All){
  var label=p.SourceCode+": ";var f=Parse(p);Check(f.Errors==0&&f.Rows.Count==2&&f.Rows.All(x=>x.Line!=null),label+"two data rows");Check(Has(f,"DUPLICATE_ROW"),label+"duplicate retained");
  var reordered=Parse(p,rs=>{foreach(var row in rs.Values)(row[1],row[2])=(row[2],row[1]);});Check(reordered.Errors==0&&JsonSerializer.Serialize(f.Rows[0].Line)==JsonSerializer.Serialize(reordered.Rows[0].Line),label+"header reordered without changing values");Check(reordered.Rows[0].Cells.Single(x=>x.Ordinal==1).Header==p.Fields[1].Header,label+"raw header follows physical column");

@@ -10,6 +10,24 @@ var policy=new FinanceParsePolicy("EXPLICIT_RANGE",new(2026,1,1),new(2027,1,1),t
 void Check(bool value,string name){if(!value)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name);checks++;}
 ParsedFinanceFile Parse(FinanceSourceProfile profile,Dictionary<int,Dictionary<int,Cell>> rows,FinanceParsePolicy? p=null,string extension=".xlsx")
 {using var stream=Fixture.Write(profile,rows);return parser.Parse(stream,"fixture"+extension,profile.SourceCode,p??policy,profileCode:profile.Code);}
+// Monthly RA coverage: identical layout, intentionally different date from legacy V1.
+{
+ var p=FinanceSourceProfiles.MonthlyRa; var oldRa=FinanceSourceProfiles.Get(p.SourceCode);
+ var monthPolicy=new FinanceParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false);
+ var rows=Fixture.Rows(p); var apply=p.Fields.Single(f=>f.Property=="ApplyDate").Column;
+ var gl=p.Fields.Single(f=>f.Property=="ApplyGlDate").Column;
+ rows[p.DataStart][apply]=new("31/01/2026"); rows[p.DataStart][gl]=new("01/02/2026");
+ Check(Parse(p,rows,monthPolicy).Errors==0,"Monthly RA uses Apply GL Date, not Apply Date");
+ Check(Parse(oldRa,rows,monthPolicy).Issues.Any(i=>i.Code=="WRONG_COVERAGE"),"Legacy RA still uses Apply Date");
+ rows[p.DataStart][gl]=new("01/03/2026");
+ Check(Parse(p,rows,monthPolicy).Issues.Any(i=>i.Code=="WRONG_COVERAGE"),"Monthly RA rejects exclusive end");
+ rows[p.DataStart][gl]=new(null);
+ Check(Parse(p,rows,monthPolicy).Issues.Any(i=>i.Severity=="ERROR"&&i.Code=="REQUIRED"),"Monthly RA requires GL date");
+ var json="{\"requiredProfile\":\"RA_ORACLE_XXARR019_V2_MONTHLY\"}";
+ FinanceSourcePolicy.RequireMonthlyProfile(json,p,monthPolicy);
+ try { FinanceSourcePolicy.RequireMonthlyProfile(json,oldRa,monthPolicy); Check(false,"Monthly RA rejects legacy selection"); }
+ catch(PoImportFault) { Check(true,"Monthly RA rejects legacy selection"); }
+}
 foreach(var profile in FinanceSourceProfiles.All)
 {
  var rows=Fixture.Rows(profile);var parsed=Parse(profile,rows);

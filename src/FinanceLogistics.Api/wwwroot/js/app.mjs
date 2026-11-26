@@ -1,3 +1,4 @@
+import { sourceLabel, scopeLabel, sourcePath } from './ui-labels.mjs';
 import { createIdentityClient } from './api-client.mjs';
 
 const api = createIdentityClient();
@@ -7,19 +8,28 @@ const reload = document.getElementById('reload');
 const logout = document.getElementById('logout');
 
 async function load() {
-  content.hidden = true; status.textContent = 'Đang kiểm tra tài khoản và phạm vi truy cập…';
+  content.hidden = true; status.textContent = 'Checking your account and access…';
   reload.disabled = true;
   try {
     const user = await api.me();
     const sources = await api.sources();
     document.getElementById('display-name').textContent = user.displayName;
     document.getElementById('username-label').textContent = user.upn || user.username;
-    document.getElementById('roles').textContent = user.roles.join(', ') || 'Chưa được cấp quyền';
-    document.getElementById('sites').textContent = user.sites.join(', ') || 'Không có phạm vi dữ liệu';
+    document.getElementById('roles').textContent = user.roles.join(', ') || 'No assigned roles';
+    document.getElementById('sites').textContent = user.sites.join(', ') || 'No data scope';
     const body = document.getElementById('source-rows'); body.replaceChildren();
     for (const source of sources) {
       const row = document.createElement('tr');
-      for (const value of [source.sourceCode, source.scopeCode, source.sites.join(', ')]) {
+      const sourceCell = document.createElement('td');
+      const path = sourcePath(source.sourceCode);
+      if (path) {
+        const link = document.createElement('a');
+        link.href = path;
+        link.textContent = sourceLabel(source.sourceCode);
+        sourceCell.append(link);
+      } else { sourceCell.textContent = sourceLabel(source.sourceCode); }
+      row.append(sourceCell);
+      for (const value of [scopeLabel(source.scopeCode), source.sites.join(', ')]) {
         const cell = document.createElement('td'); cell.textContent = value; row.append(cell);
       }
       body.append(row);
@@ -30,7 +40,7 @@ async function load() {
     if (error.status === 401) {
       location.replace('/login.html?returnUrl=%2Findex.html'); return;
     }
-    status.textContent = error.message + (error.correlationId ? ` Mã yêu cầu: ${error.correlationId}` : '');
+    status.textContent = error.message + (error.correlationId ? ` Request ID: ${error.correlationId}` : '');
   } finally { reload.disabled = false; }
 }
 

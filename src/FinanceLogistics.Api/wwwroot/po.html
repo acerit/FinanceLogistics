@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>PO theo kỳ | Finance–Logistics</title>
+  <title>PO by Reporting Period · Finance–Logistics</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/po-periods.css">
   <script type="module" src="/js/po-periods.mjs"></script>
@@ -12,32 +12,32 @@
   <header>
     <strong>Finance–Logistics</strong>
     <div>
-      <a href="/index.html">Tài khoản và quyền</a>
-      <button id="reload" class="secondary" type="button">Tải lại</button>
-      <button id="logout" type="button">Đăng xuất</button>
+      <a href="/index.html">Dashboard</a>
+      <button id="reload" class="secondary" type="button">Refresh</button>
+      <button id="logout" type="button">Sign Out</button>
     </div>
   </header>
   <main class="workspace">
     <p class="eyebrow">FINANCE · PO_UPDATED</p>
-    <h1>Nộp dữ liệu PO theo tháng</h1>
-    <p class="muted">Chọn kỳ để xem mục cần nộp và bản dữ liệu đang được sử dụng.</p>
-    <p id="status" role="status" aria-live="polite">Đang tải…</p>
+    <h1>Monthly PO Submission</h1>
+    <p class="muted">Select a reporting period to view submission requirements and active versions.</p>
+    <p id="status" role="status" aria-live="polite">Loading…</p>
     <section id="workspace-content" hidden>
       <div class="profile">
         <p id="identity-label"></p>
-        <label for="period">Kỳ dữ liệu</label>
+        <label for="period">Reporting Period</label>
         <select id="period"></select>
         <p id="period-status" class="muted"></p>
       </div>
       <div class="table-wrap">
         <table>
-          <caption class="table-caption">Yêu cầu nộp trong kỳ đã chọn</caption>
-          <thead><tr><th>Nguồn</th><th>Phạm vi</th><th>Hạn nộp</th><th>Trạng thái</th><th>Bản đang dùng</th></tr></thead>
+          <caption class="table-caption">Submission Requirements for the Selected Period</caption>
+          <thead><tr><th>Data Source</th><th>Data Scope</th><th>Due Date</th><th>Status</th><th>Active Version</th></tr></thead>
           <tbody id="requirement-rows"></tbody>
         </table>
       </div>
-      <p id="empty" class="muted" hidden>Chưa có kỳ PO được mở. Liên hệ người quản lý kỳ dữ liệu.</p>
-      <p class="muted">Chức năng tải tệp và xác nhận dữ liệu sẽ được bổ sung ở đợt tiếp theo.</p>
+      <p id="empty" class="muted" hidden>No PO reporting periods are available. Contact the period administrator.</p>
+      <p class="muted"><a href="/po-upload.html">Open PO Submission</a> to upload, validate and confirm a workbook.</p>
     </section>
   </main>
 </body>

@@ -9,7 +9,7 @@ const button = document.getElementById('submit');
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (button.disabled) return;
-  button.disabled = true; status.textContent = 'Đang xác thực tài khoản…';
+  button.disabled = true; status.textContent = 'Signing in…';
   const password = document.getElementById('password');
   try {
     await api.login(credentialsFromInputs(document.getElementById('username').value, password.value));
@@ -18,7 +18,7 @@ form.addEventListener('submit', async event => {
     location.replace(safeReturnPath(next, location.origin));
   } catch (error) {
     password.value = '';
-    status.textContent = error.message + (error.correlationId ? ` Mã yêu cầu: ${error.correlationId}` : '');
+    status.textContent = error.message + (error.correlationId ? ` Request ID: ${error.correlationId}` : '');
     button.disabled = false;
   }
 });

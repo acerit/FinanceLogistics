@@ -1,12 +1,12 @@
 export { canConfirm, needsPolling } from './po-ui-rules.mjs';
-export function previewCells(row,headers){return row.normalizedCells??headers.map(()=>row.rowKind==='DATA'?'Chưa chuẩn hóa':null);}
+export function previewCells(row,headers){return row.normalizedCells??headers.map(()=>row.rowKind==='DATA'?'Not normalized':null);}
 export function templatePresentation(template){return {
-  label:`${template?.profile||'Chưa có mẫu'} · bản ${template?.versionNo??''}`,
+  label:`${template?.profile||'No template'} · version ${template?.versionNo??''}`,
   accept:'.xlsx',allowCsvDownload:false,
-  hint:template?.profile==='NK_1000_HEADER1_44_V5' ? 'NK_1000 bản 44 cột: header dòng 1, dữ liệu từ dòng 2; đã bỏ 12 cột của mẫu 56 cột. Không đổi tên, thứ tự hoặc tự thêm 12 cột khi upload. Các trường bị bỏ không tự được cập nhật; mapping kết quả sẽ xử lý riêng sau khi Finance/Logistics duyệt.' : template?.profile?.endsWith('_HEADER1_V4') ? 'NK_6000 bản 30 cột: header dòng 1, dữ liệu từ dòng 2. Không gộp ô header; chưa tự lấy dữ liệu PO Finance.' : template?.profile?.endsWith('_WORKBOOK_V2') ? 'Mẫu NK V2: đọc công thức bằng kết quả cache đã lưu, không tính lại hoặc tải liên kết ngoài. Chủ nguồn cần kiểm tra cache trước khi nộp snapshot. Giữ đúng sheet và 56 cột.' : 'Nộp XLSX nguyên bản đúng mẫu. Giữ sheet, dòng tiêu đề và đủ 56 cột; không đổi đuôi từ XLS sang XLSX. Mẫu DEV chỉ phục vụ kiểm thử; phạm vi ngày được cấu hình riêng cho từng nguồn.'
+  hint:template?.profile==='NK_1000_HEADER1_44_V5' ? 'Import Site 1000 (44 columns): header row 1, data from row 2. Do not rename, reorder or restore the 12 removed columns. Removed fields are not automatically populated; output mapping is subject to business approval.' : template?.profile?.endsWith('_HEADER1_V4') ? 'Import Site 6000 (30 columns): header row 1, data from row 2. Do not merge header cells. Finance PO data is not populated automatically.' : template?.profile?.endsWith('_WORKBOOK_V2') ? 'Import V2: reads saved formula caches without recalculation or external links. Verify cached values before submitting the snapshot. Preserve the sheet and 56 columns.' : 'Upload a native XLSX workbook using the correct sheet, header row and 56 columns. Do not rename XLS to XLSX. DEV templates are for testing; coverage is configured per source.'
 };}
 export function coverageLabel(batch){
   if(!batch?.coverageStart||!batch?.coverageEnd)return '';
-  const labels={SELECTED_MONTH:'Riêng tháng',YEAR_TO_PERIOD:'Lũy kế đến kỳ',EXPLICIT_RANGE:'Phạm vi ngày được cấu hình rõ'};
-  return `${labels[batch.periodMode]||batch.periodMode} · Trx Date đã chuẩn hóa: ${batch.coverageStart} → ${batch.coverageEnd}. Đây chưa phải xác nhận đủ dữ liệu hay đã đối chiếu các nguồn.`;
+  const labels={SELECTED_MONTH:'Selected Month',YEAR_TO_PERIOD:'Year to Period',EXPLICIT_RANGE:'Custom Date Range'};
+  return `${labels[batch.periodMode]||batch.periodMode} · Normalized transaction dates: ${batch.coverageStart} → ${batch.coverageEnd}. This range does not establish completeness or cross-source reconciliation.`;
 }

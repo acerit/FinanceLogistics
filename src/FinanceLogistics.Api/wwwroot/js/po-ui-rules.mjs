@@ -19,16 +19,16 @@ export function previewCells(row, headers, raw = false) {
 export function templatePresentation(template) {
   const finance = template?.profile === 'PO_FINANCE_XLSX_V1';
   return {
-    label: `${finance ? 'PO Finance XLSX' : 'Mẫu thực hành DEV'} · phiên bản ${template?.versionNo ?? ''}`,
+    label: `${finance ? 'PO Finance XLSX' : 'DEV Practice Template'} · version ${template?.versionNo ?? ''}`,
     accept: finance ? '.xlsx' : '.csv,.xlsx,.xls',
     allowCsvDownload: Boolean(template) && !finance,
     hint: finance
-      ? 'File PO Finance nguyên bản: một sheet PO update, tiêu đề gộp hàng 1–2, dữ liệu từ hàng 3, tối đa 10 MiB. Không đổi tên sheet, không xóa công thức. Kỳ nộp phải được cấu hình theo tháng hoặc lũy kế.'
-      : 'Mẫu thực hành: 17 cột, header ở dòng 1. CSV UTF-8; Excel có một sheet PO_UPDATED. Ngày dạng yyyy-MM-dd, dữ liệu riêng tháng, tối đa 10 MiB.'
+      ? 'Native Finance PO workbook: one PO update sheet, merged headers in rows 1–2, data from row 3, up to 10 MiB. Preserve sheet name and formulas. Coverage must be configured as monthly or year to period.'
+      : 'Practice template: 17 columns, header row 1. UTF-8 CSV or Excel with one PO_UPDATED sheet. Dates yyyy-MM-dd, selected month only, up to 10 MiB.'
   };
 }
 export function coverageLabel(batch) {
   if (!batch?.coverageStart || !batch?.coverageEnd) return '';
-  const mode = batch.periodMode === 'YEAR_TO_PERIOD' ? 'Snapshot từ đầu năm đến kỳ đã chọn' : 'Dữ liệu riêng tháng';
-  return `${mode} · Trx date của các dòng đã chuẩn hóa: ${batch.coverageStart} → ${batch.coverageEnd}. Phạm vi này chưa chứng minh file đã đủ dữ liệu.`;
+  const mode = batch.periodMode === 'YEAR_TO_PERIOD' ? 'Year-to-period snapshot' : 'Selected month data';
+  return `${mode} · Normalized transaction dates: ${batch.coverageStart} → ${batch.coverageEnd}. This range does not establish completeness.`;
 }

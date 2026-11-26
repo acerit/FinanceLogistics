@@ -7,7 +7,7 @@ export function createIdentityClient({ fetchImpl = globalThis.fetch.bind(globalT
     if (!path.startsWith('/api/')) throw new Error('Only relative application API paths are supported.');
     let response;
     try { response = await fetchImpl(path, { credentials: 'same-origin', cache: 'no-store', ...options }); }
-    catch { throw new ApiError('NETWORK_ERROR', 'Không thể kết nối đến máy chủ.'); }
+    catch { throw new ApiError('NETWORK_ERROR', 'Unable to connect to the server.'); }
     if (responseMode === 'blob' && response.ok) return response.blob();
     return readResponse(response);
   }
@@ -18,10 +18,10 @@ export function createIdentityClient({ fetchImpl = globalThis.fetch.bind(globalT
         || !data.user || typeof data.user.userId !== 'string' || !Array.isArray(data.user.roles)
         || !Array.isArray(data.user.sites) || !Array.isArray(data.user.permissions)
         || !Number.isFinite(Date.parse(data.expiresAtUtc)) || Date.parse(data.expiresAtUtc) <= now()) {
-      clearMemory(); throw new ApiError('INVALID_AUTH_RESPONSE', 'Phản hồi đăng nhập không đúng hợp đồng.');
+      clearMemory(); throw new ApiError('INVALID_AUTH_RESPONSE', 'Invalid sign-in response.');
     }
     if (expectedUserId && expectedUserId !== data.user.userId) {
-      clearMemory(); throw new ApiError('SESSION_CHANGED', 'Tài khoản trong trình duyệt đã thay đổi. Vui lòng tải lại trang.', 401);
+      clearMemory(); throw new ApiError('SESSION_CHANGED', 'The browser session account has changed. Refresh the page.', 401);
     }
     token = data.token; expiresAt = Date.parse(data.expiresAtUtc); user = data.user;
     return user;
@@ -31,7 +31,7 @@ export function createIdentityClient({ fetchImpl = globalThis.fetch.bind(globalT
     if (!csrfToken) {
       const result = await raw('/api/auth/csrf');
       if (!result?.requestToken || result.headerName !== 'X-CSRF-TOKEN')
-        throw new ApiError('INVALID_CSRF_RESPONSE', 'Không thể khởi tạo phiên đăng nhập.');
+        throw new ApiError('INVALID_CSRF_RESPONSE', 'Unable to initialize the sign-in session.');
       csrfToken = result.requestToken;
     }
     try {

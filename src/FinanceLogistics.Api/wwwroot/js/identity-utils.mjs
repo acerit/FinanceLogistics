@@ -26,8 +26,8 @@ export async function readResponse(response) {
   const text = await response.text();
   let data;
   try { data = JSON.parse(text); }
-  catch { throw new ApiError('INVALID_SERVER_RESPONSE', 'Máy chủ trả về dữ liệu không đúng định dạng.', response.status); }
-  if (!response.ok) throw new ApiError(data?.code || 'HTTP_ERROR', data?.message || 'Yêu cầu chưa thực hiện được.',
+  catch { throw new ApiError('INVALID_SERVER_RESPONSE', 'Invalid server response format.', response.status); }
+  if (!response.ok) throw new ApiError(data?.code || 'HTTP_ERROR', data?.message || 'The request could not be completed.',
     response.status, data?.correlationId || '');
   return data;
 }

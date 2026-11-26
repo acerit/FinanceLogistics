@@ -1,3 +1,5 @@
+import { sourceLabel, scopeLabel } from './ui-labels.mjs';
+import { STATUS_LABELS as labels } from './ui-labels.mjs';
 import { createIdentityClient } from './api-client.mjs';
 
 const api = createIdentityClient();
@@ -9,7 +11,7 @@ const rows = document.getElementById('requirement-rows');
 const empty = document.getElementById('empty');
 const reload = document.getElementById('reload');
 const logout = document.getElementById('logout');
-const labels = { OPEN: 'Đang mở', REVIEW: 'Đang rà soát', CLOSED: 'Đã đóng' };
+
 let periods = [];
 
 function busy(value) {
@@ -25,14 +27,14 @@ function fail(error) {
     return;
   }
   status.textContent = error.message +
-    (error.correlationId ? ' Mã yêu cầu: ' + error.correlationId : '');
+    (error.correlationId ? ' Request ID: ' + error.correlationId : '');
 }
 function dueLabel(value, timeZone) {
-  if (value === null) return 'Chưa cấu hình';
+  if (value === null) return 'Not configured';
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Ngày không hợp lệ';
+  if (Number.isNaN(date.getTime())) return 'Invalid date';
   try {
-    return new Intl.DateTimeFormat('vi-VN', {
+    return new Intl.DateTimeFormat('en-GB', {
       timeZone, day:'2-digit', month:'2-digit', year:'numeric',
       hour:'2-digit', minute:'2-digit', hourCycle:'h23'
     }).format(date);
@@ -42,21 +44,21 @@ async function showSelectedPeriod() {
   rows.replaceChildren();
   const selected = periods.find(x => x.periodId === period.value);
   if (!selected) { periodStatus.textContent = ''; return; }
-  periodStatus.textContent = 'Trạng thái kỳ: ' + (labels[selected.status] || selected.status);
+  periodStatus.textContent = 'Period Status: ' + (labels[selected.status] || selected.status);
   const items = await api.request('/api/periods/' +
     encodeURIComponent(selected.periodId) + '/requirements');
-  if (!Array.isArray(items)) throw new Error('Phản hồi yêu cầu nộp không hợp lệ.');
+  if (!Array.isArray(items)) throw new Error('Invalid submission requirement response.');
   for (const item of items) {
     const hasCurrent = item.activeBatchId !== null;
     const validCurrent = hasCurrent && item.activeBatchStatus === 'COMMITTED';
-    const current = hasCurrent ? 'Phiên bản ' + item.activeVersionNo : 'Chưa có';
+    const current = hasCurrent ? 'Version ' + item.activeVersionNo : 'None';
     const tr = document.createElement('tr');
     const values = [
-      item.sourceCode,
-      item.scopeCode === 'FINANCE_SHARED' ? 'Finance · 1000 và 6000' : item.scopeCode,
+      sourceLabel(item.sourceCode),
+      scopeLabel(item.scopeCode),
       dueLabel(item.dueAtUtc, item.timeZoneId),
-      validCurrent ? 'Đã có bản xác nhận' :
-        hasCurrent ? 'Cần kiểm tra bản đang dùng' : 'Chưa có bản xác nhận',
+      validCurrent ? 'Import confirmed' :
+        hasCurrent ? 'Review active version' : 'No confirmed version',
       current
     ];
     for (const value of values) {
@@ -71,13 +73,13 @@ async function load() {
   busy(true);
   workspace.hidden = true;
   rows.replaceChildren();
-  status.textContent = 'Đang tải kỳ dữ liệu…';
+  status.textContent = 'Loading reporting periods…';
   try {
     const user = await api.me();
     document.getElementById('identity-label').textContent =
       user.displayName + ' · ' + user.roles.join(', ');
     const data = await api.request('/api/periods');
-    if (!Array.isArray(data)) throw new Error('Phản hồi danh sách kỳ không hợp lệ.');
+    if (!Array.isArray(data)) throw new Error('Invalid reporting period response.');
     periods = data;
     period.replaceChildren();
     for (const item of periods) {
@@ -97,7 +99,7 @@ async function load() {
 reload.addEventListener('click', load);
 period.addEventListener('change', async () => {
   busy(true);
-  status.textContent = 'Đang tải yêu cầu nộp…';
+  status.textContent = 'Loading submission requirements…';
   try { await showSelectedPeriod(); status.textContent = ''; }
   catch (error) { fail(error); }
   finally { busy(false); }

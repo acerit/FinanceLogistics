@@ -1,14 +1,10 @@
+import { SOURCE_LABELS } from './ui-labels.mjs';
+import { STATUS_LABELS as labels } from './ui-labels.mjs';
 import { createIdentityClient } from './api-client.mjs';
 import { canConfirm, needsPolling, previewCells, templatePresentation, coverageLabel } from './finance-ui-rules.mjs';
 const api = createIdentityClient();
 const $ = id => document.getElementById(id);
-const sources={
-  AP_REPORT:'AP · Invoice Detail Report',
-  SUPPLIER_PAYMENT_REGISTER:'Supplier · Payment Register',
-  EX_VND:'Chứng từ thanh toán VND',
-  EX_USD:'Chứng từ thanh toán USD',
-  RECEIPT_APPLICATION:'RA · Receipt Application Register'
-};
+const sources = Object.fromEntries(['AP_REPORT','SUPPLIER_PAYMENT_REGISTER','EX_VND','EX_USD','RECEIPT_APPLICATION'].map(code => [code, SOURCE_LABELS[code]]));
 const requested=new URL(location.href).searchParams.get('source')||'AP_REPORT';
 const sourceCode=Object.hasOwn(sources,requested)?requested:'AP_REPORT';
 const base=`/api/finance/${sourceCode}`;
@@ -19,8 +15,7 @@ let user, requirements = [], templates = [], requirement = null, batch = null;
 let timer, epoch = 0, previewEpoch = 0, expectedVersion = null, stale = false, busy = false;
 let rowRequest=0, issueRequest=0, historyRequest=0;
 let rowPage = 1, issuePage = 1, historyPage = 1, rowData = null;
-const labels = { RECEIVED: 'Đã nhận file', VALIDATING: 'Đang kiểm tra', READY: 'Sẵn sàng xác nhận',
-  INVALID: 'Cần sửa lỗi', COMMITTED: 'Đã xác nhận', DISCARDED: 'Đã bỏ', OPEN: 'Đang mở', REVIEW: 'Đang rà soát', CLOSED: 'Đã khóa' };
+
 function message(text, kind = '') { $('message').textContent = text; $('message').className = kind; }
 function stopPolling() { clearTimeout(timer); }
 function selectedTemplate() { return templates.find(t => t.templateVersionId === $('template').value); }
@@ -38,7 +33,7 @@ function controls() {
   $('retry').hidden = batch?.jobStatus !== 'FAILED'; $('retry').disabled = busy;
 }
 function errorMessage(error) {
-  return `${error.message || 'Thao tác chưa hoàn thành.'}${error.code ? ` [${error.code}]` : ''}${error.correlationId ? ` · Mã tra cứu: ${error.correlationId}` : ''}`;
+  return `${error.message || 'The operation could not be completed.'}${error.code ? ` [${error.code}]` : ''}${error.correlationId ? ` · Reference ID: ${error.correlationId}` : ''}`;
 }
 async function action(fn) {
   try { await fn(); }
@@ -47,7 +42,7 @@ async function action(fn) {
     message(errorMessage(error), 'error');
     if (error.status === 401) {
       stopPolling(); stale = true;
-      message(`${errorMessage(error)} Hãy đăng nhập lại ở trang chính, rồi mở lại trang Finance.`, 'error');
+      message(`${errorMessage(error)} Sign in again from the dashboard, then reopen the Finance page.`, 'error');
     }
     controls();
   }
@@ -70,19 +65,19 @@ function table(target, headers, rows) {
 function pager(prefix, data) {
   $(prefix + 'Previous').disabled = data.page <= 1;
   $(prefix + 'Next').disabled = data.page * data.pageSize >= data.total;
-  $(prefix + 'Page').textContent = `${data.total} mục · Trang ${data.page}`;
+  $(prefix + 'Page').textContent = `${data.total} items · Page ${data.page}`;
 }
 function drawRows() {
   if (!rowData) { $('previewTable').replaceChildren(); return; }
   const headers = batch?.headers || templates[0]?.headers || [];
   if($('rawToggle').checked){
     const ordinals=[...new Set(rowData.items.flatMap(r=>r.rawCells.map(c=>c.ordinal)))].sort((a,b)=>a-b);
-    const names=ordinals.map(n=>rowData.items.flatMap(r=>r.rawCells).find(c=>c.ordinal===n)?.header||`Cột ${n}`);
-    table('previewTable',['Dòng','Loại',...names],rowData.items.map(row=>[row.recordNumber,row.rowKind,...ordinals.map(n=>{
+    const names=ordinals.map(n=>rowData.items.flatMap(r=>r.rawCells).find(c=>c.ordinal===n)?.header||`Column ${n}`);
+    table('previewTable',['Row','Type',...names],rowData.items.map(row=>[row.recordNumber,row.rowKind,...ordinals.map(n=>{
       const c=row.rawCells.find(x=>x.ordinal===n);if(!c)return null;
-      return `${c.cellReference||''}: ${c.text??'∅'}`+(c.formula!==null&&c.formula!==undefined?`\nCông thức: ${c.formula}\nCache: ${c.cachedValue??'∅'}\nGốc: ${c.formulaOrigin||''}`:'');
+      return `${c.cellReference||''}: ${c.text??'∅'}`+(c.formula!==null&&c.formula!==undefined?`\nFormula: ${c.formula}\nCache: ${c.cachedValue??'∅'}\nOrigin: ${c.formulaOrigin||''}`:'');
     })]));
-  } else table('previewTable',['Dòng','Loại',...headers],rowData.items.map(row=>[row.recordNumber,row.rowKind,...previewCells(row,headers,false)]));
+  } else table('previewTable',['Row','Type',...headers],rowData.items.map(row=>[row.recordNumber,row.rowKind,...previewCells(row,headers,false)]));
   pager('rows', rowData);
 }
 async function loadRows() {
@@ -101,16 +96,16 @@ async function loadIssues() {
   const data = await api.request(`${base}/batches/${id}/issues?page=${issuePage}&issueCode=${encodeURIComponent($('issueCode').value)}`);
   if (batch?.batchId !== id || version !== previewEpoch) return;
   if(request!==issueRequest)return;
-  table('issuesTable', ['Mức', 'Dòng', 'Cột', 'Nội dung', 'Mã'], data.items.map(x => [x.severity, x.recordNumber ?? 'Toàn file/header', x.columnName, x.message, x.issueCode]));
+  table('issuesTable', ['Severity', 'Row', 'Column', 'Message', 'Code'], data.items.map(x => [x.severity, x.recordNumber ?? 'Workbook/header', x.columnName, x.message, x.issueCode]));
   pager('issues', data);
 }
 async function loadSummary(){
   if(!batch)return;const id=batch.batchId,version=previewEpoch;
   const data=await api.request(`${base}/batches/${id}/issues/summary`);
   if(batch?.batchId!==id||version!==previewEpoch)return;
-  table('issueSummary',['Mức','Nhóm','Số cảnh báo/lỗi'],data.map(x=>[x.severity,x.issueCode,x.issueCount]));
+  table('issueSummary',['Severity','Issue Code','Issue Count'],data.map(x=>[x.severity,x.issueCode,x.issueCount]));
   const selected=$('issueCode').value;
-  $('issueCode').replaceChildren(new Option('Tất cả',''),...data.map(x=>new Option(`${x.issueCode} (${x.issueCount})`,x.issueCode)));
+  $('issueCode').replaceChildren(new Option('All',''),...data.map(x=>new Option(`${x.issueCode} (${x.issueCount})`,x.issueCode)));
   if(data.some(x=>x.issueCode===selected))$('issueCode').value=selected;
 }
 async function history() {
@@ -119,31 +114,31 @@ async function history() {
   const request=++historyRequest;
   const data = await api.request(`${base}/requirements/${id}/history?page=${historyPage}`);
   if (stamp !== epoch||request!==historyRequest) return;
-  table('historyTable', ['Bản', 'File', 'Trạng thái', 'Đang dùng', 'Dòng / Lỗi / Cảnh báo', 'Nộp lúc', 'Xem'], data.items.map(item => {
-    const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Mở';
+  table('historyTable', ['Version', 'File', 'Status', 'Active', 'Rows / Errors / Warnings', 'Uploaded At', 'View'], data.items.map(item => {
+    const button = document.createElement('button'); button.type = 'button'; button.textContent = 'Open';
     button.addEventListener('click', () => action(() => showBatch(item.batchId)));
-    return [item.versionNo, item.originalName, labels[item.status] || item.status, item.isCurrent ? 'Có' : '',
-      `${item.totalRows} / ${item.errorCount} / ${item.warningCount}`, new Date(item.uploadedAtUtc).toLocaleString('vi-VN'), button];
+    return [item.versionNo, item.originalName, labels[item.status] || item.status, item.isCurrent ? 'Yes' : '',
+      `${item.totalRows} / ${item.errorCount} / ${item.warningCount}`, new Date(item.uploadedAtUtc).toLocaleString('en-GB'), button];
   }));
   pager('history', data);
 }
 function drawBatch() {
-  $('batchSummary').textContent = `Bản ${batch.versionNo} · ${batch.originalName} · ${labels[batch.status] || batch.status}${batch.isCurrent ? ' · ĐANG ĐƯỢC SỬ DỤNG' : ''}`;
+  $('batchSummary').textContent = `Version ${batch.versionNo} · ${batch.originalName} · ${labels[batch.status] || batch.status}${batch.isCurrent ? ' · ACTIVE VERSION' : ''}`;
   $('coverage').textContent = coverageLabel(batch);
-  $('counts').textContent = `${batch.totalRows} giao dịch đã đọc · ${batch.errorCount} lỗi · ${batch.warningCount} cảnh báo · Mã lần nộp ${batch.batchId}`
-    + ' · Preview raw bao gồm cả dòng Subtotal/footer nếu có.' + (batch.jobStatus === 'FAILED' ? ` · Xử lý chưa hoàn thành: ${batch.jobErrorCode}. Sửa lỗi kỹ thuật rồi bấm Thử lại xử lý.` : '');
-  $('active').textContent = batch.activeBatchId ? `Mã lần nộp ${batch.activeBatchId}` : 'Chưa có bản được xác nhận';
-  $('confirmHint').textContent = batch.isCurrent ? 'Đây là bản đang dùng. Bạn có thể nộp bản sửa ở phía trên.'
-    : batch.status === 'COMMITTED' ? 'Đây là bản lịch sử; xem và tải lại được, không kích hoạt lại bằng nút xác nhận.'
-    : batch.status === 'INVALID' ? 'Hãy sửa file ở máy của bạn và gửi thành một lần nộp mới.'
-    : 'Xác nhận sẽ thay bản đang dùng của kỳ. File và dữ liệu bản trước vẫn được giữ.';
+  $('counts').textContent = `${batch.totalRows} transactions read · ${batch.errorCount} errors · ${batch.warningCount} warnings · Batch ID ${batch.batchId}`
+    + ' · Raw preview includes subtotal/footer rows when present.' + (batch.jobStatus === 'FAILED' ? ` · Processing incomplete: ${batch.jobErrorCode}. Resolve the technical issue before selecting Retry Validation.` : '');
+  $('active').textContent = batch.activeBatchId ? `Batch ID ${batch.activeBatchId}` : 'No confirmed version';
+  $('confirmHint').textContent = batch.isCurrent ? 'This is the active version. Upload a revised workbook above if needed.'
+    : batch.status === 'COMMITTED' ? 'This historical version can be viewed and downloaded but cannot be reactivated through Confirm Import.'
+    : batch.status === 'INVALID' ? 'Correct the workbook locally and upload a new submission.'
+    : 'Confirmation replaces the active version for this period. Previous files and data are retained.';
   controls();
 }
 async function showBatch(id) {
   if (busy) return;
   stopPolling(); const stamp = ++previewEpoch;
   expectedVersion = null; stale = false; batch = null; rowData = null; rowPage = 1; issuePage = 1;
-  $('warnings').checked = false; $('issueCode').replaceChildren(new Option('Tất cả','')); $('issueSummary').replaceChildren(); controls();
+  $('warnings').checked = false; $('issueCode').replaceChildren(new Option('All','')); $('issueSummary').replaceChildren(); controls();
   const data = await api.request(`${base}/batches/${id}`);
   if (stamp !== previewEpoch) return;
   batch = data; expectedVersion = data.requirementRowVersion; drawBatch();
@@ -163,17 +158,17 @@ async function poll(id, stamp) {
 async function choosePeriod() {
   stopPolling(); const stamp = ++epoch; previewEpoch++;
   requirement = null; batch = null; expectedVersion = null; rowData = null; historyPage = 1;
-  $('issueCode').replaceChildren(new Option('Tất cả',''));
+  $('issueCode').replaceChildren(new Option('All',''));
   ['previewTable', 'issuesTable', 'historyTable', 'issueSummary'].forEach(id => $(id).replaceChildren());
-  $('batchSummary').textContent = 'Chưa chọn lần nộp.'; $('counts').textContent = ''; $('coverage').textContent = '';
+  $('batchSummary').textContent = 'No submission selected.'; $('counts').textContent = ''; $('coverage').textContent = '';
   $('warnings').checked = false; controls();
   const data = await api.request(`${base}/periods/${$('period').value}/requirements`);
   if (stamp !== epoch) return;
   requirements = data; requirement = data.find(x => x.sourceCode === sourceCode && x.scopeCode === 'FINANCE_SHARED');
-  if (!requirement) throw new Error('Kỳ này chưa có yêu cầu nộp nguồn này.');
-  $('active').textContent = requirement.activeBatchId ? `Bản ${requirement.activeVersionNo} · Mã ${requirement.activeBatchId}` : 'Chưa có bản được xác nhận';
+  if (!requirement) throw new Error('No submission requirement exists for this source and period.');
+  $('active').textContent = requirement.activeBatchId ? `Version ${requirement.activeVersionNo} · ID ${requirement.activeBatchId}` : 'No confirmed version';
   $('periodStatus').textContent = labels[requirement.periodStatus] || requirement.periodStatus;
-  $('deadline').textContent = requirement.dueAtUtc ? `Hạn nộp: ${new Date(requirement.dueAtUtc).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} (giờ Việt Nam).` : 'Chưa đặt hạn nộp.';
+  $('deadline').textContent = requirement.dueAtUtc ? `Due Date: ${new Date(requirement.dueAtUtc).toLocaleString('en-GB', { timeZone: 'Asia/Ho_Chi_Minh' })} (Vietnam time).` : 'No due date configured.';
   controls(); await history();
 }
 function saveBlob(blob, name) {
@@ -183,10 +178,10 @@ function saveBlob(blob, name) {
 }
 $('uploadForm').addEventListener('submit', event => { event.preventDefault(); action(async () => {
   if (busy || !requirement) return;
-  const file = $('file').files[0]; if (!file) throw new Error('Hãy chọn file.');
+  const file = $('file').files[0]; if (!file) throw new Error('Select a file.');
   if (!file.name.toLowerCase().endsWith('.xlsx'))
-    throw new Error('Mẫu Finance cần XLSX nguyên bản. Hãy chọn lại file hoặc mẫu nhập.');
-  if (file.size > 10 * 1024 * 1024) throw new Error('File vượt 10 MiB.');
+    throw new Error('The Finance template requires a native XLSX workbook. Select the correct file or template.');
+  if (file.size > 10 * 1024 * 1024) throw new Error('The file exceeds 10 MiB.');
   busy = true; controls(); let uploaded;
   try {
     const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -195,7 +190,7 @@ $('uploadForm').addEventListener('submit', event => { event.preventDefault(); ac
     const form = new FormData(); form.append('file', file); form.append('templateVersionId', $('template').value); form.append('clientUploadId', clientId);
     uploaded = await api.request(`${base}/requirements/${requirement.requirementId}/uploads`, { method: 'POST', body: form });
     sessionStorage.removeItem(key); // A received success ends this logical upload attempt.
-    message(`Đã nhận bản ${uploaded.versionNo}. Bản đang dùng chưa thay đổi.`, 'success');
+    message(`Received version ${uploaded.versionNo}. The active version has not changed.`, 'success');
   } finally { busy = false; controls(); }
   await showBatch(uploaded.batchId); await history();
 }); });
@@ -205,7 +200,7 @@ $('confirm').addEventListener('click', () => action(async () => {
   try {
     await api.request(`${base}/batches/${id}/confirm`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ expectedRequirementRowVersion: expectedVersion, acceptWarnings: $('warnings').checked }) });
-    message('Đã xác nhận. Kỳ này sử dụng bản vừa chọn; các bản trước vẫn có trong lịch sử.', 'success');
+    message('Import confirmed. This period now uses the selected version; earlier versions remain in history.', 'success');
   } finally { busy = false; controls(); }
   await showBatch(id); await history();
 }));
@@ -235,11 +230,11 @@ $('logout').addEventListener('click', () => action(async () => { stopPolling(); 
 window.addEventListener('pagehide', stopPolling);
 await action(async () => {
   user = await api.me();
-  if (!user.roles.includes('FINANCE')) throw new Error('Trang Finance yêu cầu quyền FINANCE. SYSTEM_ADMIN riêng lẻ không thay cho quyền nghiệp vụ.');
+  if (!user.roles.includes('FINANCE')) throw new Error('This page requires the FINANCE role. SYSTEM_ADMIN alone does not grant business access.');
   [requirements, templates] = await Promise.all([api.request(`${base}/periods`), api.request(`${base}/templates`)]);
   $('period').replaceChildren(...requirements.map(p => new Option(p.periodCode, p.periodId)));
   $('template').replaceChildren(...templates.map(t => new Option(templatePresentation(t).label, t.templateVersionId)));
   drawTemplate();
-  if (!templates.length) message('Chưa có mẫu Finance được duyệt. Kiểm tra script F4_002 trong hướng dẫn.', 'warning');
-  if (requirements.length) await choosePeriod(); else message('Chưa có kỳ Finance được cấu hình.', 'warning');
+  if (!templates.length) message('No approved Finance template. Contact IT to verify template configuration.', 'warning');
+  if (requirements.length) await choosePeriod(); else message('No Finance reporting period is configured.', 'warning');
 });

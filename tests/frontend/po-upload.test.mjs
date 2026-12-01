@@ -77,5 +77,5 @@ test('Finance template không tải nhầm mẫu CSV', async () => {
 test('phạm vi nguồn không được trình bày như bằng chứng đủ dữ liệu', async () => {
   const { coverageLabel } = await import('../../src/FinanceLogistics.Api/wwwroot/js/po-ui-rules.mjs');
   assert.equal(coverageLabel({}), '');
-  assert.match(coverageLabel({periodMode:'YEAR_TO_PERIOD',coverageStart:'2026-01-07',coverageEnd:'2026-07-31'}), /chưa chứng minh/);
+  assert.match(coverageLabel({periodMode:'YEAR_TO_PERIOD',coverageStart:'2026-01-07',coverageEnd:'2026-07-31'}), /does not establish completeness/);
 });

@@ -7,5 +7,5 @@ test('1000 user cannot select 6000',()=>assert.throws(()=>resolveSource(all.filt
 test('missing 1000 never falls back to 6000',()=>assert.throws(()=>resolveSource(all.filter(x=>x.sourceCode!=='OTHER_IMPORT_1000'),'OTHER_IMPORT','1000')));
 test('Pin has no site6000',()=>assert.throws(()=>resolveSource(all,'PIN_TEST','6000')));
 test('unknown sources not offered',()=>assert.deepEqual(sourceChoices([{sourceCode:'XK_9999'}],'XK'),[]));
-test('label shows site',()=>assert.equal(sourceLabel('OTHER_EXPORT_1000'),'OTHER Xuất · Site 1000'));
+test('label shows site',()=>assert.equal(sourceLabel('OTHER_EXPORT_1000'),'Other Export — Site 1000'));
 test('parse source kind correctly',()=>assert.deepEqual(splitSource('OTHER_IMPORT_6000'),{kind:'OTHER_IMPORT',site:'6000'}));

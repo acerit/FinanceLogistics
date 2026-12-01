@@ -74,6 +74,13 @@ test('Finance template không tải nhầm mẫu CSV', async () => {
   assert.match(finance.label,/Finance/);
   assert.equal(templatePresentation({profile:'PO_FLAT_ISO_V1_DEV'}).allowCsvDownload,true);
 });
+test('R1 Product Line template is XLSX and preserves legacy template rules', async () => {
+  const { templatePresentation } = await import('../../src/FinanceLogistics.Api/wwwroot/js/po-ui-rules.mjs');
+  const v2 = templatePresentation({profile:'PO_FINANCE_XLSX_V2_PRODUCT_LINE'});
+  assert.equal(v2.accept,'.xlsx'); assert.equal(v2.allowCsvDownload,false);
+  assert.match(v2.hint,/18 columns/); assert.match(v2.hint,/row 2/);
+  assert.match(templatePresentation({profile:'PO_FINANCE_XLSX_V1'}).hint,/row 3/);
+});
 test('phạm vi nguồn không được trình bày như bằng chứng đủ dữ liệu', async () => {
   const { coverageLabel } = await import('../../src/FinanceLogistics.Api/wwwroot/js/po-ui-rules.mjs');
   assert.equal(coverageLabel({}), '');

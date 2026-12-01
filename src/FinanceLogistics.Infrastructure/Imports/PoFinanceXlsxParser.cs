@@ -103,8 +103,12 @@ public sealed partial class PoFileParser
     }
 
     private static void ParseFinanceExcel(Stream stream, ParsedPoFile result, DateOnly start, DateOnly end,
-        int maxRows, string periodMode, CancellationToken ct)
+        int maxRows, string periodMode, CancellationToken ct, string profile)
     {
+        var productLine = profile == PoProfile.FinanceProductLineCode;
+        var expectedHeaders = PoProfile.HeadersFor(profile);
+        var width = expectedHeaders.Length;
+        var dataStart = productLine ? 2 : 3;
         if (!stream.CanSeek || stream.Length < 8) throw new InvalidDataException("Invalid XLSX stream.");
         var signature = new byte[4]; stream.Position = 0; stream.ReadExactly(signature); stream.Position = 0;
         if (!signature.SequenceEqual(new byte[] { 0x50, 0x4B, 0x03, 0x04 }))
@@ -116,7 +120,7 @@ public sealed partial class PoFileParser
         var book = ReadXml(zip, "xl/workbook.xml");
         var sheets = book.Root?.Element(S + "sheets")?.Elements(S + "sheet").ToArray() ?? [];
         if (sheets.Length != 1 || (string?)sheets[0].Attribute("name") != "PO update")
-        { Error(result, "SHEET_LAYOUT", "PO Finance V1 cần đúng một sheet tên PO update."); return; }
+        { Error(result, "SHEET_LAYOUT", "PO Finance cần đúng một sheet tên PO update."); return; }
         var relations = ReadXml(zip, "xl/_rels/workbook.xml.rels").Root?.Elements(P + "Relationship").ToArray() ?? [];
         var relationId = (string?)sheets[0].Attribute(R + "id");
         var targets = relations.Where(x => (string?)x.Attribute("Id") == relationId).ToArray();
@@ -135,8 +139,8 @@ public sealed partial class PoFileParser
         var merges = sheet.Root?.Element(S + "mergeCells")?.Elements(S + "mergeCell")
             .Select(x => (string?)x.Attribute("ref") ?? "").ToArray() ?? [];
         var expectedMerges = Enumerable.Range(0, 17).Select(x => $"{ColumnLabel(x)}1:{ColumnLabel(x)}2").ToHashSet();
-        if (merges.Length != 17 || !expectedMerges.SetEquals(merges))
-        { Error(result, "HEADER_LAYOUT", "Cần 17 tiêu đề gộp dọc hàng 1–2 (A1:A2 đến Q1:Q2); dữ liệu bắt đầu hàng 3."); return; }
+        if (productLine ? merges.Length != 0 : merges.Length != 17 || !expectedMerges.SetEquals(merges))
+        { Error(result, "HEADER_LAYOUT", productLine ? "PO Product Line requires one unmerged header row." : "Cần 17 tiêu đề gộp dọc hàng 1–2 (A1:A2 đến Q1:Q2); dữ liệu bắt đầu hàng 3."); return; }
         var xmlRows = sheet.Root?.Element(S + "sheetData")?.Elements(S + "row").ToArray() ?? [];
         var rows = new SortedDictionary<int, Dictionary<int, XElement>>();
         foreach (var row in xmlRows)
@@ -151,14 +155,14 @@ public sealed partial class PoFileParser
             rows.Add(record, cells);
         }
         if (!rows.TryGetValue(1, out var heading)) { Error(result, "HEADER_LAYOUT", "Thiếu hàng tiêu đề 1."); return; }
-        var headers = Enumerable.Range(0, 17).Select(i => heading.TryGetValue(i, out var c) ? SourceText(c, shared) ?? "" : "").ToArray();
-        if (heading.Any(x => x.Value.Element(S + "f") is not null || x.Key >= 17 && !string.IsNullOrWhiteSpace(SourceText(x.Value, shared)))
-            || rows.TryGetValue(2, out var second) && second.Values.Any(c => c.Element(S + "f") is not null || !string.IsNullOrWhiteSpace(SourceText(c, shared))))
-        { Error(result, "HEADER_LAYOUT", "Tiêu đề phải là giá trị ở hàng 1; hàng 2 không chứa dữ liệu hoặc công thức."); return; }
+        var headers = Enumerable.Range(0, width).Select(i => heading.TryGetValue(i, out var c) ? SourceText(c, shared) ?? "" : "").ToArray();
+        if (heading.Any(x => x.Value.Element(S + "f") is not null || x.Key >= width && !string.IsNullOrWhiteSpace(SourceText(x.Value, shared)))
+            || !productLine && rows.TryGetValue(2, out var second) && second.Values.Any(c => c.Element(S + "f") is not null || !string.IsNullOrWhiteSpace(SourceText(c, shared))))
+        { Error(result, "HEADER_LAYOUT", "Invalid header or unexpected data in reserved header cells."); return; }
         var keys = headers.Select(FinanceHeaderKey).ToArray();
-        var expectedKeys = PoProfile.Headers.Select(HeaderKey).ToArray();
-        if (keys.Distinct(StringComparer.Ordinal).Count() != 17 || expectedKeys.Any(x => !keys.Contains(x)))
-        { Error(result, "HEADER_MISMATCH", "PO Finance cần đủ 17 tiêu đề; PO Curr được nhận là PO Currency. Không tự đoán cột khác."); return; }
+        var expectedKeys = expectedHeaders.Select(HeaderKey).ToArray();
+        if (keys.Distinct(StringComparer.Ordinal).Count() != width || expectedKeys.Any(x => !keys.Contains(x)))
+        { Error(result, "HEADER_MISMATCH", $"PO Finance requires {width} headers; PO Curr is accepted as PO Currency."); return; }
         var map = expectedKeys.Select(x => Array.IndexOf(keys, x)).ToArray();
         // Excel compresses repeated literal invoice formulas as shared groups. Expanding a literal
         // needs no reference translation or formula engine. Other shared formulas remain unsupported.
@@ -175,24 +179,24 @@ public sealed partial class PoFileParser
                 || !Regex.IsMatch(f.Value, "^\"((?:[^\"]|\"\")*)\"$")
                 || range.Groups[1].Value != ColumnLabel(column) || range.Groups[3].Value != ColumnLabel(column)
                 || !int.TryParse(range.Groups[2].Value, out var first) || !int.TryParse(range.Groups[4].Value, out var last)
-                || first != rowNumber || first < 3 || last < first || last > 1_048_576) continue;
+                || first != rowNumber || first < dataStart || last < first || last > 1_048_576) continue;
             if (!sharedLiterals.TryAdd(id, new(f.Value, column, first, last, ColumnLabel(column) + rowNumber.ToString(Invariant))))
                 throw new InvalidDataException("Repeated shared formula definition.");
         }
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var businessKeys = new Dictionary<string, int>(StringComparer.Ordinal);
         var characters = 0; var literals = 0;
-        foreach (var (record, sourceCells) in rows.Where(x => x.Key >= 3))
+        foreach (var (record, sourceCells) in rows.Where(x => x.Key >= dataStart))
         {
             ct.ThrowIfCancellationRequested();
             if (sourceCells.Values.All(c => c.Element(S + "f") is null && string.IsNullOrWhiteSpace(SourceText(c, shared)))) continue;
-            var count = Math.Max(17, sourceCells.Keys.DefaultIfEmpty(16).Max() + 1);
+            var count = Math.Max(width, sourceCells.Keys.DefaultIfEmpty(width - 1).Max() + 1);
             var raw = new PoCellDto[count]; var values = new object?[count];
             var firstIssue = result.Issues.Count;
             for (var i = 0; i < count; i++)
             {
                 var address = ColumnLabel(i) + record.ToString(Invariant);
-                var header = i < 17 ? headers[i] : $"Extra {i + 1}";
+                var header = i < width ? headers[i] : $"Extra {i + 1}";
                 sourceCells.TryGetValue(i, out var cell);
                 var formulaElement = cell?.Element(S + "f");
                 var formula = formulaElement?.Value;
@@ -244,7 +248,7 @@ public sealed partial class PoFileParser
                 if (values[i] is null) Issue("ERROR", "CELL_TYPE_UNSUPPORTED", "Kiểu ô chưa được hỗ trợ; không tự chuyển Boolean thành số.");
             }
             // Formatting-only cells to the right are harmless; populated extra columns must block confirmation.
-            while (raw.Length > 17 && raw[^1].Text is null && raw[^1].Formula is null)
+            while (raw.Length > width && raw[^1].Text is null && raw[^1].Formula is null)
             { Array.Resize(ref raw, raw.Length - 1); Array.Resize(ref values, values.Length - 1); }
             if (!WithinLimits(result, raw.Select(x => (x.Text ?? "") + (x.Formula ?? "")).ToArray(), maxRows, ref characters)) break;
             AddRow(result, values, headers, map, "PO update", record, start, end, seen, raw, true, date1904, periodMode);

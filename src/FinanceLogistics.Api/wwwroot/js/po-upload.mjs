@@ -149,7 +149,7 @@ function saveBlob(blob, name) {
 $('uploadForm').addEventListener('submit', event => { event.preventDefault(); action(async () => {
   if (busy || !requirement) return;
   const file = $('file').files[0]; if (!file) throw new Error('Select a file.');
-  if (selectedTemplate()?.profile === 'PO_FINANCE_XLSX_V1' && !file.name.toLowerCase().endsWith('.xlsx'))
+  if (['PO_FINANCE_XLSX_V1', 'PO_FINANCE_XLSX_V2_PRODUCT_LINE'].includes(selectedTemplate()?.profile) && !file.name.toLowerCase().endsWith('.xlsx'))
     throw new Error('The PO Finance template requires a native XLSX workbook. Select the correct file or template.');
   if (file.size > 10 * 1024 * 1024) throw new Error('The file exceeds 10 MiB.');
   busy = true; controls(); let uploaded;

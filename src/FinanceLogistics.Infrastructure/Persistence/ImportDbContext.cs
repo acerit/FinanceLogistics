@@ -27,6 +27,7 @@ public sealed class PoUpdateLineConfiguration : IEntityTypeConfiguration<PoUpdat
         b.Property(x => x.PoCurrency).HasMaxLength(10);
         b.Property(x => x.InvoiceNumber).HasMaxLength(200);
         b.Property(x => x.LineDescription).HasMaxLength(2000);
+        b.Property(x => x.ProductLine).HasMaxLength(500);
         b.Property(x => x.ReceiptQuantity).HasPrecision(28, 6);
         b.Property(x => x.PoUnitPrice).HasPrecision(38, 18);
         b.Property(x => x.PoRate).HasPrecision(28, 10);

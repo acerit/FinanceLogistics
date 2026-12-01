@@ -38,7 +38,7 @@ public sealed partial class SqlPoJobProcessor
         using var lines = new DataTable();
         lines.Columns.Add("BatchId", typeof(long)); lines.Columns.Add("RawRowId", typeof(long));
         lines.Columns.Add("SourceCode", typeof(string));
-        var properties = PoProfile.Properties.Select(name => typeof(FinanceLogistics.Domain.Imports.PoUpdateLine).GetProperty(name)!).ToArray();
+        var properties = PoProfile.PropertiesFor(PoProfile.FinanceProductLineCode).Select(name => typeof(FinanceLogistics.Domain.Imports.PoUpdateLine).GetProperty(name)!).ToArray();
         foreach (var property in properties)
         {
             var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
@@ -46,7 +46,7 @@ public sealed partial class SqlPoJobProcessor
         }
         foreach (var row in parsed.Rows.Where(x => x.Line is not null))
         {
-            var values = new object[20]; values[0] = lease.BatchId; values[1] = ids[(row.SheetName, row.RecordNumber)]; values[2] = "PO_UPDATED";
+            var values = new object[3 + properties.Length]; values[0] = lease.BatchId; values[1] = ids[(row.SheetName, row.RecordNumber)]; values[2] = "PO_UPDATED";
             for (var i = 0; i < properties.Length; i++)
             {
                 var value = properties[i].GetValue(row.Line);

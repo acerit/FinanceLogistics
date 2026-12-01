@@ -17,12 +17,15 @@ export function previewCells(row, headers, raw = false) {
 }
 
 export function templatePresentation(template) {
-  const finance = template?.profile === 'PO_FINANCE_XLSX_V1';
+  const productLine = template?.profile === 'PO_FINANCE_XLSX_V2_PRODUCT_LINE';
+  const finance = productLine || template?.profile === 'PO_FINANCE_XLSX_V1';
   return {
     label: `${finance ? 'PO Finance XLSX' : 'DEV Practice Template'} · version ${template?.versionNo ?? ''}`,
     accept: finance ? '.xlsx' : '.csv,.xlsx,.xls',
     allowCsvDownload: Boolean(template) && !finance,
-    hint: finance
+    hint: productLine
+      ? 'Native Finance PO workbook: 18 columns, one PO update sheet, unmerged header row 1, data from row 2, selected month only. Product Line is optional; up to 10 MiB.'
+      : finance
       ? 'Native Finance PO workbook: one PO update sheet, merged headers in rows 1–2, data from row 3, up to 10 MiB. Preserve sheet name and formulas. Coverage must be configured as monthly or year to period.'
       : 'Practice template: 17 columns, header row 1. UTF-8 CSV or Excel with one PO_UPDATED sheet. Dates yyyy-MM-dd, selected month only, up to 10 MiB.'
   };

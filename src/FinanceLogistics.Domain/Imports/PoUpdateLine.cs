@@ -23,4 +23,5 @@ public sealed class PoUpdateLine
     public decimal? InvoiceFunctionalAmount { get; set; }
     public decimal? InvoiceAmount { get; set; }
     public string? LineDescription { get; set; }
+    public string? ProductLine { get; set; }
 }

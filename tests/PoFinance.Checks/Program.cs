@@ -102,7 +102,52 @@ catch(PoImportFault error){Check("Unconfigured Finance requirement fails closed"
 Check("Old requirement defaults to monthly DEV behavior",PoProfile.PeriodMode(PoProfile.Code,"{}") == PoProfile.SelectedMonth);
 var oldRaw=System.Text.Json.JsonSerializer.Deserialize<PoCellDto>("{\"ordinal\":1,\"header\":\"Souce\",\"text\":\"PO\",\"cellType\":\"String\"}",PoProfile.Json)!;
 Check("Old RawRow JSON remains readable",oldRaw.Text=="PO"&&oldRaw.Formula is null&&oldRaw.CellReference is null);
-if(args.Length>0)
+// Preserve every V1 check above; exercise the new 18-column contract independently.
+ParsedPoFile ReadV2(Action<XDocument>? change = null, string mode = PoProfile.SelectedMonth)
+{
+    using var file = Workbook(doc => {
+        doc.Descendants(ns+"mergeCells").Single().Remove();
+        doc.Descendants(ns+"row").Single(x => (string?)x.Attribute("r")=="2").Remove();
+        var row = doc.Descendants(ns+"row").Last();
+        row.SetAttributeValue("r",2);
+        foreach (var c in row.Elements(ns+"c")) {
+            c.SetAttributeValue("r", c.Attribute("r")!.Value[..^1]+"2");
+            if (c.Element(ns+"f")?.Value=="K3*F3") c.Element(ns+"f")!.Value="K2*F2";
+        }
+        Cell(doc,"A2").ReplaceWith(Text("A2","AGBS"));
+        doc.Descendants(ns+"row").First().Add(Text("R1","Product Line"));
+        row.Add(Text("R2","PL-001"));
+        change?.Invoke(doc);
+    });
+    return parser.Parse(file,"sample.xlsx",start,end,profile:PoProfile.FinanceProductLineCode,periodMode:mode);
+}
+var v2=ReadV2();
+Check("V2 18-column row 2 mapping and literal invoice",v2.Errors==0&&v2.Rows.Count==1&&v2.Rows[0].RecordNumber==2&&v2.Rows[0].Line!.ProductLine=="PL-001"&&v2.Rows[0].Line!.InvoiceNumber=="00000322");
+Check("V2 blank product line is nullable",ReadV2(d=>Cell(d,"R2").Remove()) is var blankPl&&blankPl.Errors==0&&blankPl.Rows[0].Line is { ProductLine:null });
+Check("V2 whitespace product line is nullable",ReadV2(d=>Cell(d,"R2").ReplaceWith(Text("R2","   "))) is var whitePl&&whitePl.Errors==0&&whitePl.Rows[0].Line is { ProductLine:null });
+Check("V2 product line overflow blocked",Has(ReadV2(d=>Cell(d,"R2").ReplaceWith(Text("R2",new string('A',501)))),"TEXT_TOO_LONG"));
+Check("V2 product line formula blocked",Has(ReadV2(d=>Cell(d,"R2").ReplaceWith(Formula("R2","F2","12.5"))),"FORMULA_UNSUPPORTED"));
+Check("V2 missing product line header blocked",Has(ReadV2(d=>Cell(d,"R1").Remove()),"HEADER_MISMATCH"));
+Check("V2 extra data blocked",Has(ReadV2(d=>d.Descendants(ns+"row").Last().Add(Text("S2","Extra"))),"ROW_COLUMN_COUNT"));
+Check("V2 wrong month blocked",Has(ReadV2(d=>Cell(d,"C2").Element(ns+"v")!.Value=Serial(2026,8,1)),"WRONG_PERIOD"));
+Check("V2 YTD blocked",Has(ReadV2(mode:PoProfile.YearToPeriod),"PERIOD_POLICY_UNSUPPORTED"));
+using(var oldWorkbook=Workbook()) Check("V2 rejects V1 header geometry",Has(parser.Parse(oldWorkbook,"sample.xlsx",start,end,profile:PoProfile.FinanceProductLineCode),"HEADER_LAYOUT"));
+Check("Legacy header and property widths unchanged",PoProfile.Headers.Length==17&&PoProfile.Properties.Length==17&&good.Rows[0].Line!.ProductLine is null);
+Check("V2 header and property widths agree",PoProfile.HeadersFor(PoProfile.FinanceProductLineCode).Length==18&&PoProfile.PropertiesFor(PoProfile.FinanceProductLineCode).Last()=="ProductLine");
+var boundPolicy=PoProfile.Serialize(new { requiredProfile=PoProfile.FinanceProductLineCode, financePoPeriodMode=PoProfile.SelectedMonth });
+Check("V2 bound month policy",PoProfile.PeriodMode(PoProfile.FinanceProductLineCode,boundPolicy)==PoProfile.SelectedMonth);
+try { PoProfile.PeriodMode(PoProfile.FinanceCode,boundPolicy);Check("V2 requirement rejects legacy profile",false); }
+catch(PoImportFault error){Check("V2 requirement rejects legacy profile",error.Code=="PO_PROFILE_POLICY_MISMATCH");}
+try { PoProfile.PeriodMode(PoProfile.FinanceProductLineCode,"{}");Check("V2 requires profile binding",false); }
+catch(PoImportFault error){Check("V2 requires profile binding",error.Code=="PO_PROFILE_POLICY_MISMATCH");}
+if(args.Length==2 && args[0]=="--r1-real-file")
+{
+    using var realInput=File.OpenRead(args[1]);
+    var real=parser.Parse(realInput,"PO_update.xlsx",new DateOnly(2026,1,1),new DateOnly(2026,2,1),profile:PoProfile.FinanceProductLineCode);
+    foreach(var group in real.Issues.GroupBy(x=>new {x.Severity,x.Code})) Console.WriteLine($"{group.Key.Severity} {group.Key.Code}: {group.Count()}");
+    Check("R1 real PO: five typed rows, blank product line",real.Errors==0&&real.Rows.Count==5&&real.Rows.All(x=>x.Line is {ProductLine:null}));
+}
+else if(args.Length>0)
 {
     if(args.Length!=2||args[0]!="--real-file") throw new ArgumentException("Optional: --real-file <absolute PO_update(1).xlsx path>");
     using var input=File.OpenRead(args[1]);

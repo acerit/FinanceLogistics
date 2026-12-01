@@ -42,7 +42,7 @@ public sealed partial class SqlPoImportService
         return new(PoProfile.Id(batchId), PoProfile.Id(b.Long("RequirementId")), b.Int("VersionNo"), b.Text("Status"),
             b.Text("OriginalName"), b.Int("TotalRows"), b.Int("ErrorCount"), b.Int("WarningCount"), PoProfile.Utc(b.Date("UploadedAtUtc")),
             b["ActiveBatchId"] is long active && active == batchId, b.Maybe("ActiveBatchId"), Convert.ToBase64String(b.Bytes("RequirementRowVersion")),
-            b.Text("PeriodStatus"), b.Maybe("JobStatus"), b.Maybe("JobErrorCode"), b.Int("JobAttempts"), PoProfile.Headers,
+            b.Text("PeriodStatus"), b.Maybe("JobStatus"), b.Maybe("JobErrorCode"), b.Int("JobAttempts"), PoProfile.HeadersFor(profile),
             profile, periodMode,
             b["CoverageStart"] is DateTime first ? first.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null,
             b["CoverageEnd"] is DateTime last ? last.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null);
@@ -67,14 +67,16 @@ public sealed partial class SqlPoImportService
     {
         var offset = Offset(page);
         await using var c = await database.OpenAsync(ct);
-        await BatchAsync(c, batchId, ct); // Constrain every read to PO/FINANCE_SHARED, including guessed IDs.
+        var batch = await BatchAsync(c, batchId, ct); // Constrain every read to PO/FINANCE_SHARED, including guessed IDs.
+        using var options = JsonDocument.Parse(batch.Text("ParsingOptionsJson"));
+        var properties = PoProfile.PropertiesFor(options.RootElement.GetProperty("profile").GetString()!);
         await using var cmd = c.Command("""
             SELECT rr.RecordNumber,rr.SheetName,rr.CellsJson,p.SourceLineId,p.SourceCodeText,p.ReceiptNumber,p.TransactionDate,p.PoNumber,
                    p.ReceiptQuantity,CONVERT(varchar(60),p.PoUnitPrice) AS PoUnitPrice,p.PoLineReference,
                    p.PoCurrency,p.PoRateDate,p.PoRate,p.ReceiptRate,p.ReceiptRateDate,
                    CONVERT(varchar(60),p.PurchaseFunctionalAmount) AS PurchaseFunctionalAmount,p.InvoiceNumber,
                    p.InvoiceFunctionalAmount,CONVERT(varchar(60),p.InvoiceAmount) AS InvoiceAmount,
-                   p.LineDescription,COUNT(*) OVER() AS Total
+                   p.LineDescription,p.ProductLine,COUNT(*) OVER() AS Total
             FROM ingest.RawRow rr LEFT JOIN src.PoUpdateLine p ON p.RawRowId=rr.RawRowId AND p.BatchId=rr.BatchId
             WHERE rr.BatchId=@id ORDER BY rr.RecordNumber OFFSET @offset ROWS FETCH NEXT 50 ROWS ONLY;
             """, null, ("@id", batchId), ("@offset", offset));
@@ -89,7 +91,7 @@ public sealed partial class SqlPoImportService
                 : Format(value);
         return new(page, PageSize, rows.FirstOrDefault()?.Int("Total") ?? 0, rows.Select(r => new PoPreviewRowDto(
             r.Int("RecordNumber"), r.Text("SheetName"), JsonSerializer.Deserialize<PoCellDto[]>(r.Text("CellsJson"), PoProfile.Json) ?? [],
-            r["SourceLineId"] is null ? null : PoProfile.Properties.Select(name => FormatField(name, r[name])).ToArray())).ToArray());
+            r["SourceLineId"] is null ? null : properties.Select(name => FormatField(name, r[name])).ToArray())).ToArray());
     }
     public async Task<PoPage<PoIssueDto>> IssuesAsync(long batchId, int page, CancellationToken ct)
     {

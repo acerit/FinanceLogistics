@@ -39,12 +39,14 @@ public sealed partial class PoFileParser
         try
         {
             var extension = Path.GetExtension(originalName).ToLowerInvariant();
-            if (profile == PoProfile.FinanceCode)
+            if (PoProfile.IsFinance(profile))
             {
-                if (extension != ".xlsx") Error(result, "PROFILE_REQUIRES_XLSX", "Mẫu PO Finance V1 chỉ nhận XLSX nguyên bản.");
+                if (extension != ".xlsx") Error(result, "PROFILE_REQUIRES_XLSX", "Mẫu PO Finance chỉ nhận XLSX nguyên bản.");
                 else if (periodMode is not (PoProfile.SelectedMonth or PoProfile.YearToPeriod))
                     Error(result, "PERIOD_POLICY_UNSUPPORTED", "Chính sách kỳ của batch không được hỗ trợ.");
-                else ParseFinanceExcel(stream, result, start, end, maxRows, periodMode, ct);
+                else if (profile == PoProfile.FinanceProductLineCode && (periodMode != PoProfile.SelectedMonth || start.Day != 1 || end != start.AddMonths(1)))
+                    Error(result, "PERIOD_POLICY_UNSUPPORTED", "PO Product Line requires an exact calendar month.");
+                else ParseFinanceExcel(stream, result, start, end, maxRows, periodMode, ct, profile);
             }
             else if (profile != PoProfile.Code) Error(result, "PROFILE_UNSUPPORTED", "Profile chưa được hỗ trợ.");
             else if (extension == ".csv") ParseCsv(stream, result, start, end, maxRows, ct);
@@ -192,15 +194,16 @@ public sealed partial class PoFileParser
         PoCellDto[]? originalCells = null, bool finance = false, bool date1904 = false,
         string periodMode = PoProfile.SelectedMonth)
     {
+        var canonicalHeaders = map.Length == 18 ? PoProfile.HeadersFor(PoProfile.FinanceProductLineCode) : PoProfile.Headers;
         var before = result.Issues.Count;
         void Issue(string severity, string code, int? index, string message) =>
-            result.Issues.Add(new(severity, code, index is null ? null : PoProfile.Headers[index.Value], message, record, sheet));
+            result.Issues.Add(new(severity, code, index is null ? null : canonicalHeaders[index.Value], message, record, sheet));
         var cells = originalCells ?? values.Select((value, index) => new PoCellDto(index + 1,
             index < headers.Length ? headers[index] : $"Extra {index + 1}", CellText(value),
             value?.GetType().Name ?? "Empty")).ToArray();
-        if (values.Length != 17)
+        if (values.Length != map.Length)
         {
-            Issue("ERROR", "ROW_COLUMN_COUNT", null, $"Dòng có {values.Length} ô thay vì 17.");
+            Issue("ERROR", "ROW_COLUMN_COUNT", null, $"Dòng có {values.Length} ô thay vì {map.Length}.");
             result.Rows.Add(new(record, sheet, cells, null)); return;
         }
         object? Value(int index) => values[map[index]];
@@ -273,7 +276,8 @@ public sealed partial class PoFileParser
             PoRateDate = Date(8), PoRate = Number(9, 10), ReceiptRate = Number(10, 10),
             ReceiptRateDate = Date(11), PurchaseFunctionalAmount = Number(12, finance ? 18 : 8),
             InvoiceNumber = Text(13, 200, identifier: true), InvoiceFunctionalAmount = Number(14, 8),
-            InvoiceAmount = Number(15, finance ? 18 : 8), LineDescription = Text(16, 2000)
+            InvoiceAmount = Number(15, finance ? 18 : 8), LineDescription = Text(16, 2000),
+            ProductLine = map.Length == 18 ? Text(17, 500, identifier: true) : null
         };
         var coverageStart = finance && periodMode == PoProfile.YearToPeriod ? new DateOnly(start.Year, 1, 1) : start;
         if (line.TransactionDate is { } trx && (trx < coverageStart || trx >= end))

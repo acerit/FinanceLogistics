@@ -10,6 +10,7 @@ public static class PoProfile
 {
     public const string Code = "PO_FLAT_ISO_V1_DEV";
     public const string FinanceCode = "PO_FINANCE_XLSX_V1";
+    public const string FinanceProductLineCode = "PO_FINANCE_XLSX_V2_PRODUCT_LINE";
     public const string SelectedMonth = "SELECTED_MONTH";
     public const string YearToPeriod = "YEAR_TO_PERIOD";
     public const long MaxBytes = 10 * 1024 * 1024;
@@ -26,7 +27,10 @@ public static class PoProfile
     public static string Id(long value) => value.ToString(CultureInfo.InvariantCulture);
     public static string Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc).ToString("O");
     public static string Serialize<T>(T value) => JsonSerializer.Serialize(value, Json);
-    public static bool IsKnown(string? profile) => profile is Code or FinanceCode;
+    public static bool IsFinance(string? profile) => profile is FinanceCode or FinanceProductLineCode;
+    public static bool IsKnown(string? profile) => profile == Code || IsFinance(profile);
+    public static string[] HeadersFor(string profile) => profile == FinanceProductLineCode ? [.. Headers, "Product Line"] : Headers;
+    public static string[] PropertiesFor(string profile) => profile == FinanceProductLineCode ? [.. Properties, "ProductLine"] : Properties;
     public static string ProfileCode(string definition)
     {
         using var document = JsonDocument.Parse(definition);
@@ -41,10 +45,16 @@ public static class PoProfile
     // Existing DEV requirements keep their strict-month behavior. Finance must be configured explicitly.
     public static string PeriodMode(string profile, string policy)
     {
-        if (profile == Code) return SelectedMonth;
         using var document = JsonDocument.Parse(policy);
-        if (profile == FinanceCode && document.RootElement.TryGetProperty("financePoPeriodMode", out var value)
-            && value.GetString() is string mode && (mode is SelectedMonth or YearToPeriod)) return mode;
+        var root = document.RootElement;
+        var hasBinding = root.TryGetProperty("requiredProfile", out var required);
+        if ((hasBinding && (required.ValueKind != JsonValueKind.String || required.GetString() != profile))
+            || (profile == FinanceProductLineCode && !hasBinding))
+            throw new PoImportFault(409, "PO_PROFILE_POLICY_MISMATCH", "The selected template must match the requirement profile.");
+        if (profile == Code) return SelectedMonth;
+        if (IsFinance(profile) && root.TryGetProperty("financePoPeriodMode", out var value)
+            && value.GetString() is string mode && (mode is SelectedMonth or YearToPeriod)
+            && (profile != FinanceProductLineCode || mode == SelectedMonth)) return mode;
         throw new PoImportFault(409, "PO_PERIOD_POLICY_REQUIRED",
             "Kỳ này chưa cấu hình cách nhận PO Finance theo tháng hay lũy kế. Chọn kỳ DEV đã cấu hình hoặc liên hệ quản trị.");
     }

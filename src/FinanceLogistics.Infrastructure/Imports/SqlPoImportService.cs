@@ -48,7 +48,7 @@ public sealed partial class SqlPoImportService(PoDatabase database, LocalPoFileS
             """);
         return (await cmd.RowsAsync(ct)).Where(x => PoProfile.Supports(x.Text("DefinitionJson")))
             .Select(x => new PoTemplateDto(PoProfile.Id(x.Long("TemplateVersionId")), x.Int("VersionNo"),
-                PoProfile.ProfileCode(x.Text("DefinitionJson")), PoProfile.Headers)).ToArray();
+                PoProfile.ProfileCode(x.Text("DefinitionJson")), PoProfile.HeadersFor(PoProfile.ProfileCode(x.Text("DefinitionJson"))))).ToArray();
     }
 
     public async Task<UploadPoResult> UploadAsync(UploadPoCommand command, Stream content, CancellationToken ct)
@@ -106,9 +106,11 @@ public sealed partial class SqlPoImportService(PoDatabase database, LocalPoFileS
                 throw new PoImportFault(409, "TEMPLATE_NOT_APPROVED", "Mẫu chưa được duyệt hoặc đã ngừng dùng.");
             limits = PoProfile.Limits(req.Text("PolicySnapshotJson"));
             if (stored.SizeBytes > limits.Bytes) throw new PoImportFault(413, "FILE_TOO_LARGE", "Dung lượng vượt chính sách kỳ.");
-            if (profile == PoProfile.FinanceCode && extension != ".xlsx")
-                throw new PoImportFault(400, "PROFILE_REQUIRES_XLSX", "Mẫu PO Finance V1 cần file .xlsx nguyên bản.");
+            if (PoProfile.IsFinance(profile) && extension != ".xlsx")
+                throw new PoImportFault(400, "PROFILE_REQUIRES_XLSX", "Mẫu PO Finance cần file .xlsx nguyên bản.");
             var periodMode = PoProfile.PeriodMode(profile, req.Text("PolicySnapshotJson"));
+            if (profile == PoProfile.FinanceProductLineCode && (req.Date("StartDate").Day != 1 || req.Date("EndDateExclusive") != req.Date("StartDate").AddMonths(1)))
+                throw new PoImportFault(409, "PO_PERIOD_POLICY_REQUIRED", "PO Product Line requires an exact calendar month.");
             var options = PoProfile.Serialize(new { profile, periodMode, maxRows = limits.Rows,
                 startDate = req.Date("StartDate").ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 endDateExclusive = req.Date("EndDateExclusive").ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),

@@ -6,7 +6,7 @@ using FinanceLogistics.Application.Imports;
 using FinanceLogistics.Infrastructure.Imports;
 namespace FinanceLogistics.Infrastructure.LogisticsNk;
 
-public sealed record NkParsePolicy(string PeriodMode,DateOnly Start,DateOnly EndExclusive,bool AllowCachedAmountFormulas=false,int MaxRows=10000);
+public sealed record NkParsePolicy(string PeriodMode,DateOnly Start,DateOnly EndExclusive,bool AllowCachedAmountFormulas=false,int MaxRows=10000,string? EecBlankSeverity=null);
 public sealed record ParsedNkRow(int RecordNumber,string SheetName,PoCellDto[] Cells,string Kind,Dictionary<string,object?>? Line);
 public sealed class ParsedNkFile
 {
@@ -36,6 +36,9 @@ public sealed class NkFileParser
             if(!stream.CanSeek||stream.Length>NkSourceProfiles.MaxBytes||policy.MaxRows<1||policy.MaxRows>NkSourceProfiles.MaxRows
                 ||policy.EndExclusive<=policy.Start||policy.EndExclusive.DayNumber-policy.Start.DayNumber>3660||policy.AllowCachedAmountFormulas!=p.UsesCachedValues
                 ||policy.PeriodMode is not ("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException("Invalid NK policy.");
+            if(p.HasEecField && (policy.EecBlankSeverity is not ("WARNING" or "ERROR")
+                ||policy.PeriodMode!="SELECTED_MONTH"||policy.Start.Day!=1||policy.EndExclusive!=policy.Start.AddMonths(1)))
+                throw new InvalidDataException("V6 requires a frozen monthly EEC policy.");
             var book=NkXlsxReader.Read(stream,p,ct);
             if(!CheckHeaders(book,p,result))return result;
             var actualSheet=book.ActualSheetName??p.Sheet;
@@ -58,6 +61,23 @@ public sealed class NkFileParser
                     void W(string code,string message)=>Issue("WARNING",code,f,address+": "+message);
                     var text=c?.Value;var type=c?.Type;
                     if(type=="e"){E("EXCEL_CELL_ERROR","Ô Excel có lỗi; sửa tại nguồn và nộp bản mới.");values[f.Property]=null;continue;}
+                    if(f.Property=="HasEec" && p.HasEecField)
+                    {
+                        values[f.Property]=null;
+                        if(c?.Raw.Formula is not null)
+                        {E("EEC_LITERAL_REQUIRED","Enter Y or N as text, not a formula.");continue;}
+                        if(string.IsNullOrWhiteSpace(text))
+                        {
+                            Issue(policy.EecBlankSeverity!,"EEC_MISSING",f,address+": EEC (HSNL) information is missing. Enter Y or N.");
+                            continue;
+                        }
+                        var eec=text.Trim().ToUpperInvariant();
+                        if(type is not ("s" or "str" or "inlineStr") || eec is not ("Y" or "N"))
+                        {E("EEC_INVALID","Enter Y or N.");continue;}
+                        values[f.Property]=eec;
+                        if(eec=="N")W("EEC_NOT_AVAILABLE","EEC (HSNL) is not available. Review before confirming.");
+                        continue;
+                    }
                     if(c?.Raw.Formula is not null)
                     {
                         // V2 reads the saved cache; it never evaluates or refreshes formulas/links.
@@ -82,7 +102,7 @@ public sealed class NkFileParser
                     // Accept a source-specific missing-date marker only for seven
                     // optional certificate fields. All transaction/tax/declaration
                     // dates retain their existing strict date validation.
-                    if(p.Code=="NK_1000_HEADER1_44_V5" && f.Kind==NkFieldKind.Date && !f.Required
+                    if((p.Code=="NK_1000_HEADER1_44_V5" || p.HasEecField) && f.Kind==NkFieldKind.Date && !f.Required
                        && V5CertificateDateFields.Contains(f.Property)
                        && type is ("s" or "str" or "inlineStr")
                        && c?.Raw.Formula is null

@@ -92,6 +92,42 @@ Check(Parse(a,rows,merges:["A1:B1"]).Errors>0,"Horizontal header merge rejected"
 Check(Parse(a,rows,merges:["A3:A4"]).Errors>0,"Data merge rejected, no fill down");
 Check(!NkSourcePolicy.Supports(NkSourceProfiles.Get("NK_1000"),Template(NkSourceProfiles.V2[1])),"Cross-site template rejected");
 
+// V6: same workbook contract for WARNING and ERROR policies, no historical rewrite.
+var v6=NkSourceProfiles.HeaderOneV6.Single();
+var v5=NkSourceProfiles.HeaderOneV5.Single();
+var site6000=NkSourceProfiles.HeaderOneV4.Single(x=>x.SourceCode=="NK_6000");
+Check(v6.Width==43&&v6.Fields[30].Property=="HasEec"&&v6.Fields[31].Property=="Rmn"
+    &&v6.Fields[36].Property=="CocNumber"&&v6.Fields[42].Property=="ConformityDeclarationDate"
+    &&!v6.Fields.Any(x=>x.Property is "EecPaymentDate" or "CocPaymentDate"),"V6 43-column mapping");
+Check(v5.Width==44&&site6000.Width==30&&!v5.HasEecField&&!site6000.HasEecField,"Legacy V5 and 6000 V4 unchanged");
+Check(Parse(v5,Fixture.Rows(v5)).Errors==0&&Parse(site6000,Fixture.Rows(site6000)).Errors==0,"Legacy V5 and 6000 V4 parse");
+var monthStart=new DateOnly(2026,2,1);var monthEnd=monthStart.AddMonths(1);
+string V6Policy(string severity)=>JsonSerializer.Serialize(new {ingestionMode="SNAPSHOT",maxBytes=10485760,maxRows=10000,coverageProperty="TransactionDate",dateTextCentury=2000,logisticsPeriodMode="SELECTED_MONTH",requiredProfile=v6.Code,eecBlankSeverity=severity});
+var warningPolicy=NkSourcePolicy.Resolve(V6Policy("WARNING"),monthStart,monthEnd,v6);
+var errorPolicy=NkSourcePolicy.Resolve(V6Policy("ERROR"),monthStart,monthEnd,v6);
+Check(NkSourcePolicy.RequirementProfile(NkSourceProfiles.Get("NK_1000"),V6Policy("WARNING")).Code==v6.Code,"Requirement resolves bound V6");
+var vr=Fixture.Rows(v6);vr[2][31]=new("Y");vr[3][31]=new("N");
+var vp=Parse(v6,vr,warningPolicy);
+Check(vp.Errors==0&&(string?)vp.Rows[0].Line!["HasEec"]=="Y"&&(string?)vp.Rows[1].Line!["HasEec"]=="N"&&vp.Issues.Count(x=>x.Code=="EEC_NOT_AVAILABLE"&&x.Severity=="WARNING")==1,"V6 Y/N and warning for N");
+vr[2].Remove(31);vp=Parse(v6,vr,warningPolicy);
+Check(vp.Errors==0&&vp.Rows[0].Line!["HasEec"] is null&&vp.Issues.Any(x=>x.Code=="EEC_MISSING"&&x.Severity=="WARNING"),"A: blank remains NULL and warning");
+vp=Parse(v6,vr,errorPolicy);
+Check(vp.Errors==1&&vp.Rows[0].Line is null&&vp.Issues.Any(x=>x.Code=="EEC_MISSING"&&x.Severity=="ERROR"),"B: blank blocks typed row");
+vr[2][31]=new("-");Check(Parse(v6,vr,warningPolicy).Issues.Any(x=>x.Code=="EEC_INVALID"),"V6 dash is invalid, not blank");
+vr[2][31]=new(" y ");vp=Parse(v6,vr,warningPolicy);Check(vp.Errors==0&&(string?)vp.Rows[0].Line!["HasEec"]=="Y","V6 normalized text flag");
+vr[2][31]=new("1","n");Check(Parse(v6,vr,warningPolicy).Issues.Any(x=>x.Code=="EEC_INVALID"),"V6 numeric flag blocked");
+vr[2][31]=new("Y","str","\"Y\"");Check(Parse(v6,vr,warningPolicy).Issues.Any(x=>x.Code=="EEC_LITERAL_REQUIRED"),"V6 flag formula blocked");
+vr[2][31]=new("Y");vr[2][3]=new("01/02/2026");vr[3][3]=new("01/03/2026");
+vp=Parse(v6,vr,warningPolicy);Check(vp.Errors==1&&vp.DataRows==2&&vp.Rows[0].Line is not null&&vp.Rows[1].Line is null,"V6 exact monthly boundary and raw preservation");
+vr[3][3]=new("28/02/2026");Check(Parse(v6,vr,warningPolicy).Errors==0,"V6 last day accepted");
+Check(Parse(v6,Fixture.Rows(v5),warningPolicy).Errors>0,"V5 workbook cannot use V6 profile");
+foreach(var severity in new[]{"WARNING","ERROR"})
+{
+    var frozen=JsonSerializer.Serialize(new {sourceCode=v6.SourceCode,scopeCode=v6.ScopeCode,profile=v6.Code,coverageProperty=v6.CoverageProperty,dateTextCentury=2000,templateDefinition=JsonSerializer.Deserialize<JsonElement>(Template(v6)),allowCachedAmountFormulas=true,formulaPolicy=v6.FormulaPolicy,periodMode="SELECTED_MONTH",startDate="2026-02-01",endDateExclusive="2026-03-01",maxRows=10000,eecBlankSeverity=severity});
+    Check(NkSourcePolicy.Frozen(frozen,v6).EecBlankSeverity==severity,"V6 frozen "+severity);
+}
+try { NkSourcePolicy.Resolve(V6Policy("WARNING"),monthStart,monthEnd,v5);Check(false,"Wrong profile binding"); } catch(FinanceLogistics.Application.Imports.PoImportFault) {Check(true,"Wrong profile binding rejected");}
+try { NkSourcePolicy.Resolve(V6Policy("OPTIONAL"),monthStart,monthEnd,v6);Check(false,"Invalid severity"); } catch(FinanceLogistics.Application.Imports.PoImportFault) {Check(true,"Invalid severity rejected");}
 if(args.Contains("--write-samples"))
 {
     var folder=Path.GetFullPath(Arg("--write-samples"));Directory.CreateDirectory(folder);

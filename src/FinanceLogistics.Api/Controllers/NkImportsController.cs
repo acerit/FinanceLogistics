@@ -52,8 +52,7 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
         var template=(await Imports.TemplatesAsync(ct)).SingleOrDefault(t=>t.TemplateVersionId==id);
         if(template is null)throw new PoImportFault(404,"NK_TEMPLATE_NOT_FOUND","Mẫu không thuộc nguồn/site hoặc chưa được duyệt.");
         var selected=FinanceLogistics.Infrastructure.LogisticsNk.NkSourceProfiles.Get(SourceCode,template.Profile);
-        var currentProfile = SourceCode == "NK_1000" ? "NK_1000_HEADER1_44_V5" : "NK_6000_HEADER1_V4";
-        if (!string.Equals(selected.Code, currentProfile, StringComparison.Ordinal))
+        if (!FinanceLogistics.Infrastructure.LogisticsNk.NkSourceProfiles.IsUploadProfile(selected))
             throw new PoImportFault(409, "NK_TEMPLATE_LEGACY", "Chỉ cho tải mẫu nhập khẩu đang áp dụng cho site này; các bản cũ vẫn xem được trong lịch sử.");
         var payload=FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build(selected.Sheet,selected.Fields.Select(f=>(f.Column,f.Header)));
         Response.Headers.CacheControl="no-store";
@@ -72,10 +71,9 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
         var chosenId=Convert.ToString(form.TemplateVersionId,CultureInfo.InvariantCulture);
         var chosen=(await Imports.TemplatesAsync(ct)).SingleOrDefault(t=>t.TemplateVersionId==chosenId);
         if(chosen is null)throw new PoImportFault(404,"TEMPLATE_NOT_FOUND","Mẫu không được duyệt cho nguồn/site này.");
-        var requiredProfile = SourceCode == "NK_1000" ? "NK_1000_HEADER1_44_V5" : "NK_6000_HEADER1_V4";
-        if (!string.Equals(chosen.Profile, requiredProfile, StringComparison.Ordinal))
-            throw new PoImportFault(409, "NK_CURRENT_TEMPLATE_REQUIRED",
-                $"File nộp mới của {SourceCode} phải dùng template {requiredProfile}: header ở dòng 1, dữ liệu từ dòng 2.");
+        var selected=FinanceLogistics.Infrastructure.LogisticsNk.NkSourceProfiles.Get(SourceCode,chosen.Profile);
+        if (!FinanceLogistics.Infrastructure.LogisticsNk.NkSourceProfiles.IsUploadProfile(selected))
+            throw new PoImportFault(409, "NK_CURRENT_TEMPLATE_REQUIRED", "Select an approved input template for this site and reporting period.");
         await using var stream = form.File.OpenReadStream();
         var result = await Imports.UploadAsync(new(requirementId, form.TemplateVersionId,
             form.ClientUploadId, actor, Correlation(), form.File.FileName), stream, ct);

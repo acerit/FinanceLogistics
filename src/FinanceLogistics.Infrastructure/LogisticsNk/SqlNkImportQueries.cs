@@ -149,7 +149,9 @@ public sealed partial class SqlNkImportService
     {
         await using var c=await database.OpenAsync(ct);
         var req=await RequirementAsync(c,requirementId,ct);
-        var policy=NkSourcePolicy.Resolve(req.Text("PolicySnapshotJson"),DateOnly.FromDateTime(req.Date("StartDate")),DateOnly.FromDateTime(req.Date("EndDateExclusive")),definition);
+        var json=req.Text("PolicySnapshotJson");
+        var selected=NkSourcePolicy.RequirementProfile(definition,json);
+        var policy=NkSourcePolicy.Resolve(json,DateOnly.FromDateTime(req.Date("StartDate")),DateOnly.FromDateTime(req.Date("EndDateExclusive")),selected);
         return new("SNAPSHOT",policy.PeriodMode,definition.CoverageProperty,policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture));
     }
     public async Task<IReadOnlyList<PoPeriodDto>> PeriodsAsync(CancellationToken ct)

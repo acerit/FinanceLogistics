@@ -117,6 +117,7 @@ public sealed partial class SqlNkImportService(PoDatabase database, LocalPoFileS
                 endDateExclusive=policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 allowCachedAmountFormulas=policy.AllowCachedAmountFormulas,
                 formulaPolicy=selectedProfile.FormulaPolicy, cacheFreshnessVerified=false,
+                eecBlankSeverity=policy.EecBlankSeverity,
                 templateDefinition=JsonSerializer.Deserialize<JsonElement>(template.Text("DefinitionJson")) });
             await using var insert = c.Command("""
                 INSERT ingest.StoredFile(StorageKey,OriginalName,MediaType,SizeBytes,Sha256,Purpose,CreatedByUserId)

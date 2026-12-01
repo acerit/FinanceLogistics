@@ -6,6 +6,7 @@ public sealed record NkSourceProfile(string SourceCode,string Code,string SiteCo
 {
     public int SchemaVersion { get; init; } = 1;
     public bool UsesCachedValues => SchemaVersion >= 2;
+    public bool HasEecField => Code == "NK_1000_HEADER1_43_V6";
     public string FormulaPolicy => UsesCachedValues ? "CACHED_VALUE_ONLY" : "LITERAL_ONLY";
     public string ScopeCode => "SITE_"+SiteCode;
     public int DataStart => HeaderRows.Length+1;
@@ -20,7 +21,7 @@ public static class NkSourceProfiles
     public const long MaxBytes=10*1024*1024;
     public static NkSourceProfile Get(string source) => All.SingleOrDefault(p=>p.SourceCode==source)
         ?? throw new PoImportFault(404,"NK_SOURCE_NOT_FOUND","Nguồn nhập khẩu này chưa được hỗ trợ.");
-    public static NkSourceProfile Get(string source, string profileCode) => All.Concat(V2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(HeaderOneV5)
+    public static NkSourceProfile Get(string source, string profileCode) => All.Concat(V2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(HeaderOneV5).Concat(HeaderOneV6)
         .SingleOrDefault(p=>p.SourceCode==source && p.Code==profileCode)
         ?? throw new PoImportFault(409,"NK_PROFILE_UNSUPPORTED","Profile không thuộc nguồn nhập khẩu đã chọn.");
     public static readonly NkSourceProfile[] All = [
@@ -186,6 +187,25 @@ public static class NkSourceProfiles
     // name: existing batch profiles and their frozen headers remain unchanged.
     // Site 6000 deliberately continues to use its separate 30-column V4.
     public static readonly NkSourceProfile[] HeaderOneV5 = [BuildNk1000Header44V5()];
+
+    public static readonly NkSourceProfile[] HeaderOneV6 = [BuildNk1000Header43V6()];
+
+    public static bool IsUploadProfile(NkSourceProfile p) => p.Code is
+        "NK_1000_HEADER1_44_V5" or "NK_1000_HEADER1_43_V6" or "NK_6000_HEADER1_V4";
+
+    private static NkSourceProfile BuildNk1000Header43V6()
+    {
+        var prior = HeaderOneV5.Single();
+        var fields = prior.Fields
+            .Where(f => f.Property is not ("EecPaymentDate" or "CocPaymentDate"))
+            .ToList();
+        fields.Insert(30, new NkField("HasEec", "Có HSNL không?", 31, NkFieldKind.Text, 1, false));
+        var mapped = fields.Select((f,i) => f with { Column=i+1 }).ToArray();
+        if (mapped.Length != 43 || mapped[31].Property != "Rmn" || mapped[36].Property != "CocNumber")
+            throw new InvalidOperationException("NK_1000 V6 input contract must contain 43 mapped columns.");
+        return prior with { Code="NK_1000_HEADER1_43_V6", SchemaVersion=6,
+            HeaderRows=[mapped.Select(f=>f.Header).ToArray()], Fields=mapped };
+    }
 
     private static NkSourceProfile BuildNk1000Header44V5()
     {

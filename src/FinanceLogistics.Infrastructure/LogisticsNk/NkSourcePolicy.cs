@@ -29,6 +29,20 @@ public static class NkSourcePolicy
         using var d=JsonDocument.Parse(options);
         return NkSourceProfiles.Get(source,d.RootElement.GetProperty("profile").GetString()??"");
     }
+    // V6 must be explicitly bound to a requirement; old snapshots keep their original behavior.
+    public static NkSourceProfile RequirementProfile(NkSourceProfile fallback,string json)
+    {
+        using var d=JsonDocument.Parse(json);
+        return d.RootElement.TryGetProperty("requiredProfile",out var bound)
+            ? NkSourceProfiles.Get(fallback.SourceCode,bound.GetString()??"") : fallback;
+    }
+    private static string? EecSeverity(JsonElement r,NkSourceProfile profile)
+    {
+        if(!profile.HasEecField)return null;
+        var severity=r.GetProperty("eecBlankSeverity").GetString();
+        if(severity is not ("WARNING" or "ERROR"))throw new FormatException("Invalid EEC blank policy.");
+        return severity;
+    }
     public static NkParsePolicy Resolve(string json,DateOnly periodStart,DateOnly periodEnd,NkSourceProfile profile)
     {
         try
@@ -37,6 +51,12 @@ public static class NkSourcePolicy
             if(r.GetProperty("coverageProperty").GetString()!=profile.CoverageProperty||r.GetProperty("dateTextCentury").GetInt32()!=2000)
                 throw new FormatException();
             var mode=r.GetProperty("logisticsPeriodMode").GetString();
+            var bound=r.TryGetProperty("requiredProfile",out var required);
+            if((profile.HasEecField&&!bound)||(bound&&(required.ValueKind!=JsonValueKind.String||required.GetString()!=profile.Code)))
+                throw new FormatException("NK template binding mismatch.");
+            if(profile.HasEecField&&(mode!="SELECTED_MONTH"||periodStart.Day!=1||periodEnd!=periodStart.AddMonths(1)))
+                throw new FormatException("V6 requires an exact calendar month.");
+            var eecSeverity=EecSeverity(r,profile);
             var first=mode switch {
                 "SELECTED_MONTH"=>periodStart,
                 "YEAR_TO_PERIOD"=>new DateOnly(periodStart.Year,1,1),
@@ -44,7 +64,7 @@ public static class NkSourcePolicy
                 _=>throw new FormatException()};
             var end=mode=="EXPLICIT_RANGE"?DateOnly.ParseExact(r.GetProperty("coverageEndExclusive").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture):periodEnd;
             if(end<=first||end.DayNumber-first.DayNumber>3660)throw new FormatException();
-            return new(mode!,first,end,profile.UsesCachedValues,limits.Rows);
+            return new(mode!,first,end,profile.UsesCachedValues,limits.Rows,eecSeverity);
         }
         catch(Exception e) when(e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
         {throw new PoImportFault(409,"NK_PERIOD_POLICY_REQUIRED","Chưa cấu hình phạm vi file nhập khẩu, cột ngày và quy tắc năm. Không suy đoán từ tên file.");}
@@ -59,7 +79,11 @@ public static class NkSourcePolicy
             ||(r.TryGetProperty("allowCachedAmountFormulas",out var cached)&&cached.GetBoolean())!=profile.UsesCachedValues
             ||profile.UsesCachedValues&&r.GetProperty("formulaPolicy").GetString()!=profile.FormulaPolicy)
             throw new InvalidOperationException("Frozen NK profile mismatch.");
-        return new(r.GetProperty("periodMode").GetString()!,DateOnly.ParseExact(r.GetProperty("startDate").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
-            DateOnly.ParseExact(r.GetProperty("endDateExclusive").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),profile.UsesCachedValues,r.GetProperty("maxRows").GetInt32());
+        var mode=r.GetProperty("periodMode").GetString()!;
+        var start=DateOnly.ParseExact(r.GetProperty("startDate").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture);
+        var end=DateOnly.ParseExact(r.GetProperty("endDateExclusive").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture);
+        if(profile.HasEecField&&(mode!="SELECTED_MONTH"||start.Day!=1||end!=start.AddMonths(1)))
+            throw new FormatException("Frozen V6 month mismatch.");
+        return new(mode,start,end,profile.UsesCachedValues,r.GetProperty("maxRows").GetInt32(),EecSeverity(r,profile));
     }
 }

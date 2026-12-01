@@ -1,7 +1,7 @@
 import { STATUS_LABELS as labels } from './ui-labels.mjs';
 import {tradeKinds,splitSource,sourceLabel,sourceChoices,resolveSource} from './logistics-source-selector.mjs';
 import { createIdentityClient } from './api-client.mjs';
-import { canConfirm, needsPolling, previewCells, templatePresentation, coverageLabel, policyLabel } from './trade-ui-rules.mjs';
+import { canConfirm, needsPolling, previewCells, templatePresentation, coverageLabel, policyLabel, permittedTradeProfile } from './trade-ui-rules.mjs';
 const api = createIdentityClient();
 const $ = id => document.getElementById(id);
 let allowedSources=[];
@@ -253,7 +253,7 @@ await action(async () => {
   [requirements, templates] = await Promise.all([api.request(`${base}/periods`), api.request(`${base}/templates`)]);
   $('period').replaceChildren(...requirements.map(p => new Option(p.periodCode, p.periodId)));
   // V1-V3 remain readable as historical batches; only V4 can receive new files.
-  templates = templates.filter(t=>t.profile?.endsWith('_HEADER1_V4'));
+  templates = templates.filter(t=>permittedTradeProfile(sourceCode,t.profile));
   templates.sort((a,b)=>Number(b.versionNo)-Number(a.versionNo));
   $('template').replaceChildren(...templates.map(t => new Option(templatePresentation(t).label, t.templateVersionId)));
   drawTemplate();

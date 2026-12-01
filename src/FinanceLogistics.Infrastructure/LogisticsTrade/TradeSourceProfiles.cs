@@ -5,6 +5,8 @@ public sealed record TradeField(string Property,string Header,int Column,TradeFi
 public sealed record TradeSourceProfile(string SourceCode,string Code,string SiteCode,string Sheet,string TableName,string CoverageProperty,bool IsVerbatim,TradeField[] Fields) {
  public int SchemaVersion {get; init;}=1;
  public int HeaderRow {get; init;}=1;
+ public bool IsR1Export => SchemaVersion==6 && SourceCode.StartsWith("XK_",StringComparison.Ordinal);
+ public bool RequiresMonthlyPolicy => SchemaVersion==5 || IsR1Export;
  public bool UsesCachedValues=>true;
  public bool RaPaymentOutputOnly=>SchemaVersion==2&&SourceCode.StartsWith("XK_",StringComparison.Ordinal);
  public string FormulaPolicy=>IsVerbatim?"PRESERVE_SOURCE":"CACHED_VALUE_ONLY";
@@ -15,7 +17,7 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
 public static class TradeSourceProfiles {
  public const int MaxRows=10000; public const long MaxBytes=10*1024*1024;
  public static TradeSourceProfile Get(string source)=>All.SingleOrDefault(p=>p.SourceCode==source)??throw new PoImportFault(404,"TRADE_SOURCE_NOT_SUPPORTED","Nguồn chưa có mẫu được triển khai.");
- public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
+ public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).Concat(R1ExportV6).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
  private static readonly TradeSourceProfile[] Original=[
 new("OTHER_IMPORT_6000","OTHER_IMPORT_6000_WORKBOOK_V1","6000","báo cáo OTHER NHẬP khẩu 2026","OtherTradeLine","DeclarationDate",false,[
  new("SourceCodeText","Souce",1,TradeFieldKind.Text,4000,false,false),
@@ -231,6 +233,15 @@ private static TradeSourceProfile RealXkProfile(TradeSourceProfile old)
         // Preserve other mandatory fields from the existing contract; also require the new coverage field.
         return p with { Code=p.SourceCode+"_HEADER1_V5_MONTHLY", SchemaVersion=5, CoverageProperty=coverage,
             Fields=fields.Select(f=>f.Property==coverage ? f with { Required=true } : f).ToArray() };
+    }).ToArray();
+    // R1 export uses the exact bilingual 31-column workbook; InvoiceRate is historical only.
+    public static readonly TradeSourceProfile[] R1ExportV6 = MonthlyV5.Where(p=>p.SourceCode.StartsWith("XK_",StringComparison.Ordinal)).Select(p=> {
+        string[] headers=["STT\nNo.","Mã khách hàng\nCustomer Code No.","Mã đơn hàng\nSales Order No.","Tên khách hàng\nCustomer Name","Địa chỉ khách hàng\nCustomer Address","Mã số thuế\nTax Identification No.","Ngày tạo lập\nCreated Date","Ngày phát hành\nIssued Date","Ký hiệu\nInvoice Code","Số hóa đơn\nGTGT\nInvoice No.","Trạng thái\nInvoice Status","Hình thức thanh toán\nPayment Methods","Tên sản phẩm\nGoods Description","Đơn vị tính\nUnit","Số lượng\nQuantity","Đơn giá\nUnit Price","Thành tiền\nAmount","Chiết khấu\nDiscount","Thuế GTGT\nVAT Rate","Tiền thuế\nVAT Amount","Tổng cộng\nTotal Amount","Không tính tiền\nStatus","Phân loại\nType","Ghi chú\nNote","Tháng\nMonth","Số chứng từ vận đơn\nAWB/BL No.","Hợp đồng\nContract","Ngày hợp đồng\nContract Date","Tờ khai\nDeclaration No.","Ngày tờ khai\nDeclaration Date","Tỷ giá tờ khai\nDeclaration Exchange Rate"];
+        var fields=p.Fields.Where(f=>f.Property!="InvoiceRate").OrderBy(f=>f.Column).ToArray();
+        if(fields.Length!=headers.Length || fields[6].Property!="CreatedDate" || fields[23].Property!="Note" || fields[25].Property!="AwbNumber" || fields[30].Property!="DeclarationRate")
+            throw new InvalidOperationException("R1 export layout mapping mismatch.");
+        return p with { Code=p.SourceCode+"_HEADER1_V6_MONTHLY", SchemaVersion=6,
+            Fields=fields.Select((f,i)=>f with {Column=i+1,Header=headers[i]}).ToArray() };
     }).ToArray();
     private static TradeSourceProfile Choose(TradeSourceProfile basis,string code,string sheet,int row,
        (string Property,string Header)[] layout)

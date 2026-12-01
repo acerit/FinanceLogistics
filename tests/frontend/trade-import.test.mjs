@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {canConfirm,needsPolling,previewCells,templatePresentation,coverageLabel,policyLabel} from '../../src/FinanceLogistics.Api/wwwroot/js/trade-ui-rules.mjs';
+import {canConfirm,needsPolling,previewCells,templatePresentation,coverageLabel,policyLabel,permittedTradeProfile} from '../../src/FinanceLogistics.Api/wwwroot/js/trade-ui-rules.mjs';
 const ready={status:'READY',jobStatus:'SUCCEEDED',periodStatus:'OPEN',errorCount:0,warningCount:1,totalRows:2};
 for(const [name,values,ack,stale,expected]of [['warning not accepted',{},false,false,false],['ready reviewed',{},true,false,true],['stale',{},true,true,false],['invalid',{status:'INVALID',errorCount:1},true,false,false],['closed',{periodStatus:'CLOSED'},true,false,false],['failed worker',{jobStatus:'FAILED'},true,false,false],['empty',{totalRows:0},true,false,false],['validating',{status:'VALIDATING'},true,false,false]])test(name,()=>assert.equal(canConfirm({...ready,...values},ack,stale),expected));
 test('values preserved',()=>assert.deepEqual(previewCells({normalizedCells:[null,'0','  000123  ']},[]),[null,'0','  000123  ']));
@@ -16,3 +16,6 @@ test('static DOM targets exist',()=>{const js=readFileSync(new URL('../../src/Fi
 
 test('Pin policy never suggests filtering by date',()=>assert.match(policyLabel({periodMode:'AS_OF_SNAPSHOT'}),/do not filter/));
 test('export policy displays its actual date field',()=>assert.match(policyLabel({periodMode:'EXPLICIT_RANGE',coverageProperty:'IssuedDate',coverageStart:'2026-01-01',coverageEndExclusive:'2027-01-01'}),/Issued Date/));
+
+test('R1 export V6 templates are site-specific',()=>{assert.equal(permittedTradeProfile('XK_1000','XK_1000_HEADER1_V6_MONTHLY'),true);assert.equal(permittedTradeProfile('XK_6000','XK_1000_HEADER1_V6_MONTHLY'),false);assert.equal(permittedTradeProfile('XK_6000','XK_6000_HEADER1_V4'),true);assert.equal(permittedTradeProfile('OTHER_EXPORT_1000','OTHER_EXPORT_1000_HEADER1_V6_MONTHLY'),false);});
+test('R1 export displays 31 columns and Created Date',()=>{assert.match(templatePresentation({profile:'XK_1000_HEADER1_V6_MONTHLY'}).hint,/31 columns/);assert.match(policyLabel({periodMode:'SELECTED_MONTH',coverageProperty:'CreatedDate'}),/Created Date/);});

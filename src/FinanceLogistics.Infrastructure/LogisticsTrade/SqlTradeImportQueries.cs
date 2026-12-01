@@ -19,13 +19,14 @@ public sealed partial class SqlTradeImportService
     internal async Task<Dictionary<string, object?>> BatchAsync(SqlConnection c, long id, CancellationToken ct)
     {
         var monthly = TradeSourceProfiles.MonthlyV5.SingleOrDefault(p=>p.SourceCode==definition.SourceCode);
+        var r1 = TradeSourceProfiles.R1ExportV6.SingleOrDefault(p=>p.SourceCode==definition.SourceCode);
         // Both column names and profile identifier come exclusively from compiled profiles.
         string Coverage(string aggregate)
         {
             if(definition.IsVerbatim)return "CAST(NULL AS date)";
             var legacy=$"(SELECT {aggregate}([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId)";
             return monthly is null ? legacy
-                : $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile')='{monthly.Code}' THEN (SELECT {aggregate}([{monthly.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END";
+                : $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile') IN ('{monthly.Code}'{(r1 is null ? "" : $",'{r1.Code}'")}) THEN (SELECT {aggregate}([{monthly.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END";
         }
         await using var cmd = c.Command($"""
             SELECT b.*,f.OriginalName,f.StorageKey,f.MediaType,f.Sha256,

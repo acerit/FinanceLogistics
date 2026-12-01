@@ -9,7 +9,7 @@ ParsedTradeFile Parse(TradeSourceProfile p,Action<Dictionary<int,Dictionary<int,
 bool Has(ParsedTradeFile f,string code)=>f.Issues.Any(i=>i.Code==code);
 string Arg(string key){var i=Array.IndexOf(args,key);return i>=0&&i+1<args.Length?args[i+1]:throw new ArgumentException("Missing "+key);}
 if(args.Contains("--inspect")){
- try{var p=args.Contains("--profile")?TradeSourceProfiles.Get(Arg("--source"),Arg("--profile")):TradeSourceProfiles.Get(Arg("--source"));var path=Arg("--file");using var s=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);var hash=Convert.ToHexString(SHA256.HashData(s));s.Position=0;var policy=Policy(p);if(args.Contains("--start"))policy=policy with{Start=DateOnly.ParseExact(Arg("--start"),"yyyy-MM-dd"),EndExclusive=DateOnly.ParseExact(Arg("--end-exclusive"),"yyyy-MM-dd")};var f=parser.Parse(s,Path.GetFileName(path),p.SourceCode,policy,default,p.Code);Console.WriteLine(JsonSerializer.Serialize(new{source=p.SourceCode,sha256=hash,profile=p.Code,raw=f.Rows.Count,totalRows=f.DataRows,typed=f.Rows.Count(r=>r.Line!=null),errors=f.Errors,warnings=f.Warnings,groups=f.Issues.GroupBy(i=>new{i.Severity,i.Code}).Select(g=>new{g.Key.Severity,g.Key.Code,count=g.Count()}),errorCells=f.Issues.Where(i=>i.Severity=="ERROR")},new JsonSerializerOptions{WriteIndented=true}));return f.Errors==0?0:2;}catch(Exception e)when(e is IOException or ArgumentException or PoImportFault){Console.Error.WriteLine("Inspection could not start: "+e.Message);return 1;}
+ try{var p=args.Contains("--profile")?TradeSourceProfiles.Get(Arg("--source"),Arg("--profile")):TradeSourceProfiles.Get(Arg("--source"));var path=Arg("--file");using var s=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);var hash=Convert.ToHexString(SHA256.HashData(s));s.Position=0;var policy=Policy(p);if(p.IsR1Export){if(!args.Contains("--start")||!args.Contains("--end-exclusive"))throw new ArgumentException("R1 export requires an exact month.");policy=policy with {PeriodMode="SELECTED_MONTH"};}if(args.Contains("--start"))policy=policy with{Start=DateOnly.ParseExact(Arg("--start"),"yyyy-MM-dd"),EndExclusive=DateOnly.ParseExact(Arg("--end-exclusive"),"yyyy-MM-dd")};var f=parser.Parse(s,Path.GetFileName(path),p.SourceCode,policy,default,p.Code);Console.WriteLine(JsonSerializer.Serialize(new{source=p.SourceCode,sha256=hash,profile=p.Code,raw=f.Rows.Count,totalRows=f.DataRows,typed=f.Rows.Count(r=>r.Line!=null),errors=f.Errors,warnings=f.Warnings,groups=f.Issues.GroupBy(i=>new{i.Severity,i.Code}).Select(g=>new{g.Key.Severity,g.Key.Code,count=g.Count()}),errorCells=f.Issues.Where(i=>i.Severity=="ERROR")},new JsonSerializerOptions{WriteIndented=true}));return f.Errors==0?0:2;}catch(Exception e)when(e is IOException or ArgumentException or PoImportFault){Console.Error.WriteLine("Inspection could not start: "+e.Message);return 1;}
 }
 if(args.Contains("--samples")){var dir=Arg("--samples");Directory.CreateDirectory(dir);foreach(var p in TradeSourceProfiles.All){var rows=Fixture.Rows(p);using(var s=Fixture.Write(p,rows))using(var f=File.Create(Path.Combine(dir,p.SourceCode+"_01_valid.xlsx")))s.CopyTo(f);if(p.IsVerbatim)rows[1][1]=new Cell("UNKNOWN PACK HEADER");else rows[2][p.Fields.First(x=>x.Kind==TradeFieldKind.Date).Column]=new Cell("31/02/2026");using(var s=Fixture.Write(p,rows))using(var f=File.Create(Path.Combine(dir,p.SourceCode+"_02_invalid.xlsx")))s.CopyTo(f);}return 0;}
 foreach(var p in TradeSourceProfiles.MonthlyV5){
@@ -30,6 +30,29 @@ foreach(var p in TradeSourceProfiles.MonthlyV5){
  var frozen=JsonSerializer.Serialize(new{sourceCode=p.SourceCode,scopeCode=p.ScopeCode,profile=p.Code,coverageProperty=p.CoverageProperty,dateTextCentury=2000,periodMode=mp.PeriodMode,startDate="2026-02-01",endDateExclusive="2026-03-01",maxRows=mp.MaxRows,allowCachedAmountFormulas=true,formulaPolicy=p.FormulaPolicy,templateDefinition=JsonSerializer.Deserialize<JsonElement>(definition)});
  Check(TradeSourcePolicy.Frozen(frozen,p)==mp,p.Code+" frozen policy roundtrip");
  try{TradeSourcePolicy.Resolve(json,mp.Start,mp.EndExclusive,legacy);Check(false,p.Code+" rejects legacy profile");}catch(PoImportFault){Check(true,p.Code+" rejects legacy profile");}
+}
+foreach(var p in TradeSourceProfiles.R1ExportV6){
+ var legacy=TradeSourceProfiles.MonthlyV5.Single(x=>x.SourceCode==p.SourceCode);
+ var mp=new TradeParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1));
+ var rows=Fixture.Rows(p); var tag=p.Code+" ";
+ ParsedTradeFile Read(TradeParsePolicy? policy=null){using var stream=Fixture.Write(p,rows);return parser.Parse(stream,"r1.xlsx",p.SourceCode,policy??mp,default,p.Code);}
+ Check(p.Fields.Length==31&&p.Fields[6].Property=="CreatedDate"&&p.Fields[23].Property=="Note"&&p.Fields[25].Property=="AwbNumber"&&p.Fields[30].Property=="DeclarationRate"&&!p.Fields.Any(f=>f.Property=="InvoiceRate")&&legacy.Fields.Length==32,tag+"31 columns and legacy retained");
+ Check(TradeSourceProfiles.Get(p.SourceCode,p.Code)==p,tag+"profile registered");
+ rows[2][8]=new Cell("31/01/2026");rows[2][7]=new Cell("01/02/2026");
+ Check(Read().Errors==0&&Read().Rows.All(r=>r.Line!=null),tag+"Created Date controls coverage");
+ rows[2][7]=new Cell("01/03/2026");var outside=Read();Check(Has(outside,"WRONG_COVERAGE")&&outside.Rows.Count==2&&outside.Rows[0].Line==null,tag+"exclusive end and raw retained");
+ rows[2][7]=new Cell(null);Check(Has(Read(),"REQUIRED"),tag+"Created Date required");rows[2][7]=new Cell("12/02/2026");
+ Check(Has(Read(mp with{PeriodMode="EXPLICIT_RANGE"}),"PERIOD_POLICY_UNSUPPORTED"),tag+"explicit range rejected");
+ Check(Has(Read(mp with{EndExclusive=new(2026,2,20)}),"PERIOD_POLICY_UNSUPPORTED"),tag+"partial month rejected");
+ using(var old=Fixture.Write(legacy,Fixture.Rows(legacy)))Check(parser.Parse(old,"old.xlsx",p.SourceCode,mp,default,p.Code).Errors>0,tag+"old header rejected");
+ var json=JsonSerializer.Serialize(new{ingestionMode="SNAPSHOT",logisticsPeriodMode="SELECTED_MONTH",coverageProperty=p.CoverageProperty,dateTextCentury=2000,requiredProfile=p.Code});
+ Check(TradeSourcePolicy.Resolve(json,mp.Start,mp.EndExclusive,p)==mp,tag+"bound month policy");
+ try{TradeSourcePolicy.Resolve(json,mp.Start,new(2026,2,20),p);Check(false,tag+"partial month policy");}catch(PoImportFault){Check(true,tag+"partial month policy rejected");}
+ try{TradeSourcePolicy.Resolve(json,mp.Start,mp.EndExclusive,legacy);Check(false,tag+"wrong binding");}catch(PoImportFault){Check(true,tag+"wrong binding rejected");}
+ var definition=JsonSerializer.Serialize(new{profile=p.Code,schemaVersion=p.SchemaVersion,sheet=p.Sheet,headerRow=p.HeaderRow,headerPolicy="EXACT_NAMES",formulaPolicy=p.FormulaPolicy});
+ string Frozen(string end)=>JsonSerializer.Serialize(new{sourceCode=p.SourceCode,scopeCode=p.ScopeCode,profile=p.Code,coverageProperty=p.CoverageProperty,dateTextCentury=2000,periodMode=mp.PeriodMode,startDate="2026-02-01",endDateExclusive=end,maxRows=mp.MaxRows,allowCachedAmountFormulas=true,formulaPolicy=p.FormulaPolicy,templateDefinition=JsonSerializer.Deserialize<JsonElement>(definition)});
+ Check(TradeSourcePolicy.Frozen(Frozen("2026-03-01"),p)==mp,tag+"frozen exact month");
+ try{TradeSourcePolicy.Frozen(Frozen("2026-02-20"),p);Check(false,tag+"partial frozen month");}catch(FormatException){Check(true,tag+"partial frozen month rejected");}
 }
 foreach(var p in TradeSourceProfiles.All){
  var label=p.SourceCode+": ";var f=Parse(p);Check(f.Errors==0&&f.Rows.Count==2&&f.Rows.All(x=>x.Line!=null),label+"two data rows");Check(Has(f,"DUPLICATE_ROW"),label+"duplicate retained");

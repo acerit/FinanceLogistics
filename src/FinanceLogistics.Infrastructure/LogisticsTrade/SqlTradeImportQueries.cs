@@ -19,7 +19,7 @@ public sealed partial class SqlTradeImportService
     internal async Task<Dictionary<string, object?>> BatchAsync(SqlConnection c, long id, CancellationToken ct)
     {
         var monthly = TradeSourceProfiles.MonthlyV5.SingleOrDefault(p=>p.SourceCode==definition.SourceCode);
-        var r1 = TradeSourceProfiles.R1ExportV6.SingleOrDefault(p=>p.SourceCode==definition.SourceCode);
+        var r1 = TradeSourceProfiles.R1ExportV6.Concat(TradeSourceProfiles.R1OtherV6).SingleOrDefault(p=>p.SourceCode==definition.SourceCode);
         // Both column names and profile identifier come exclusively from compiled profiles.
         string Coverage(string aggregate)
         {

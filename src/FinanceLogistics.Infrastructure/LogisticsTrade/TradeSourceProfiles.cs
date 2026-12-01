@@ -6,7 +6,9 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
  public int SchemaVersion {get; init;}=1;
  public int HeaderRow {get; init;}=1;
  public bool IsR1Export => SchemaVersion==6 && SourceCode.StartsWith("XK_",StringComparison.Ordinal);
- public bool RequiresMonthlyPolicy => SchemaVersion==5 || IsR1Export;
+ public bool IsR1Other => SchemaVersion==6 && SourceCode.StartsWith("OTHER_",StringComparison.Ordinal);
+ public bool IsR1Monthly => IsR1Export || IsR1Other;
+ public bool RequiresMonthlyPolicy => SchemaVersion==5 || IsR1Monthly;
  public bool UsesCachedValues=>true;
  public bool RaPaymentOutputOnly=>SchemaVersion==2&&SourceCode.StartsWith("XK_",StringComparison.Ordinal);
  public string FormulaPolicy=>IsVerbatim?"PRESERVE_SOURCE":"CACHED_VALUE_ONLY";
@@ -17,7 +19,7 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
 public static class TradeSourceProfiles {
  public const int MaxRows=10000; public const long MaxBytes=10*1024*1024;
  public static TradeSourceProfile Get(string source)=>All.SingleOrDefault(p=>p.SourceCode==source)??throw new PoImportFault(404,"TRADE_SOURCE_NOT_SUPPORTED","Nguồn chưa có mẫu được triển khai.");
- public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).Concat(R1ExportV6).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
+ public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).Concat(R1ExportV6).Concat(R1OtherV6).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
  private static readonly TradeSourceProfile[] Original=[
 new("OTHER_IMPORT_6000","OTHER_IMPORT_6000_WORKBOOK_V1","6000","báo cáo OTHER NHẬP khẩu 2026","OtherTradeLine","DeclarationDate",false,[
  new("SourceCodeText","Souce",1,TradeFieldKind.Text,4000,false,false),
@@ -240,6 +242,18 @@ private static TradeSourceProfile RealXkProfile(TradeSourceProfile old)
         var fields=p.Fields.Where(f=>f.Property!="InvoiceRate").OrderBy(f=>f.Column).ToArray();
         if(fields.Length!=headers.Length || fields[6].Property!="CreatedDate" || fields[23].Property!="Note" || fields[25].Property!="AwbNumber" || fields[30].Property!="DeclarationRate")
             throw new InvalidOperationException("R1 export layout mapping mismatch.");
+        return p with { Code=p.SourceCode+"_HEADER1_V6_MONTHLY", SchemaVersion=6,
+            Fields=fields.Select((f,i)=>f with {Column=i+1,Header=headers[i]}).ToArray() };
+    }).ToArray();
+    // Version 6 Other layouts use the exact new source headers, with the V5 business dates and types unchanged.
+    public static readonly TradeSourceProfile[] R1OtherV6 = MonthlyV5.Where(p=>p.SourceCode.StartsWith("OTHER_",StringComparison.Ordinal)).Select(p=> {
+        bool import=p.SourceCode.StartsWith("OTHER_IMPORT_",StringComparison.Ordinal);
+        string[] importHeaders=["Souce","TYPE OF TRANSACTION","Vendor Name","PO Num","PO Date","Invoice No.","Invoice Date","Receipt Num","Receipt Date","Receipt QTY","Unit Price in Declaration Form","Total Amount","Currency","Exchange Rate ( Declaration Form)","VND Amount Convert","Part No.","Line Description","AWB","Declaration No.","Declaration  Date","Declaration Type","Freight","Imported Tax","Taxable Amount","VAT Rate","VAT Amount","User create"];
+        string[] exportHeaders=["Souce","TYPE OF TRANSACTION","Vendor Name","Invoice No.","Invoice Date","Export QTY","Unit Price in Declaration Form","Total Amount","Currency","Exchange Rate (Declaration Form)","VND Amount Convert","Part No.","Line Description","AWB","Declaration No.","Declaration  Date","Declaration Type","Freight","Taxable Amount","User create"];
+        string[] headers=import?importHeaders:exportHeaders;
+        var fields=p.Fields.OrderBy(f=>f.Column).ToArray();
+        if(fields.Length!=headers.Length || fields[0].Property!="SourceCodeText" || fields[import?8:4].Property!=p.CoverageProperty || fields[import?18:14].Property!="DeclarationNumber" || fields[import?19:15].Property!="DeclarationDate" || fields[^1].Property!="SourceUserCreate")
+            throw new InvalidOperationException("R1 Other layout mapping mismatch.");
         return p with { Code=p.SourceCode+"_HEADER1_V6_MONTHLY", SchemaVersion=6,
             Fields=fields.Select((f,i)=>f with {Column=i+1,Header=headers[i]}).ToArray() };
     }).ToArray();

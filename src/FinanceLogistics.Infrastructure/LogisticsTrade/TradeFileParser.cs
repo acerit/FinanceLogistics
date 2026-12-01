@@ -16,8 +16,8 @@ public sealed class TradeFileParser {
   var p=profileCode is null?TradeSourceProfiles.Get(sourceCode):TradeSourceProfiles.Get(sourceCode,profileCode);var result=new ParsedTradeFile();
   try{
    if(Path.GetExtension(fileName).ToLowerInvariant()!=".xlsx"||!stream.CanSeek||stream.Length>TradeSourceProfiles.MaxBytes||policy.MaxRows is <1 or >TradeSourceProfiles.MaxRows||policy.EndExclusive<=policy.Start||policy.EndExclusive.DayNumber-policy.Start.DayNumber>3660||!policy.AllowCachedAmountFormulas||p.IsVerbatim&&policy.PeriodMode!="AS_OF_SNAPSHOT"||!p.IsVerbatim&&policy.PeriodMode is not("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException();
-   if(p.IsR1Export && (policy.PeriodMode!="SELECTED_MONTH" || policy.Start.Day!=1 || policy.EndExclusive!=policy.Start.AddMonths(1)))
-   {result.Issues.Add(new("ERROR","PERIOD_POLICY_UNSUPPORTED",null,"R1 Export requires an exact calendar month."));return result;}
+   if(p.IsR1Monthly && (policy.PeriodMode!="SELECTED_MONTH" || policy.Start.Day!=1 || policy.EndExclusive!=policy.Start.AddMonths(1)))
+   {result.Issues.Add(new("ERROR","PERIOD_POLICY_UNSUPPORTED",null,"R1 monthly trade profile requires an exact calendar month."));return result;}
    var book=TradeXlsxReader.Read(stream,p,ct);var columns=Headers(book,p,result);var headerFailed=result.Errors!=0;
    if(book.HasExternalLinks)result.Issues.Add(new("WARNING","EXTERNAL_LINKS_NOT_REFRESHED",null,"Giữ cache nguồn; không tải liên kết ngoài hoặc xác nhận cache đã cập nhật."));
    if(p.SourceCode.StartsWith("XK_",StringComparison.Ordinal)&&!columns.ContainsKey("AwbNumber"))result.Issues.Add(new("WARNING","AWB_COLUMN_ABSENT","AWB","Mẫu này chưa có AWB; cần đối chiếu bản mới Logistics đã bổ sung."));

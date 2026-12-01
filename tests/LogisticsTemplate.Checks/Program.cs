@@ -14,7 +14,7 @@ using Microsoft.AspNetCore.Routing;
 
 var count=0;
 void Check(bool yes,string name){if(!yes)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name);count++;}
-foreach(var p in TradeSourceProfiles.All) {
+foreach(var p in TradeSourceProfiles.All.Concat(TradeSourceProfiles.R1ExportV6).Concat(TradeSourceProfiles.R1OtherV6)) {
  var source=new SourceAccess(p.SourceCode,p.ScopeCode,AccessRules.Logistics,[p.SiteCode],true);
  var service=Proxy.Make<ITradeSourceImportService>((m,a)=>m.Name=="TemplatesAsync"
   ? Task.FromResult<IReadOnlyList<PoTemplateDto>>([new("7",960001,p.Code,p.Headers)])
@@ -31,8 +31,8 @@ foreach(var p in TradeSourceProfiles.All) {
  foreach(var role in new[]{AccessRules.Finance,AccessRules.Logistics}) {
   var c=Controller(role,p.SiteCode);var result=(FileContentResult)await c.BlankTemplate(7,default);
   Check(result.FileDownloadName==$"{p.SourceCode}_template_960001.xlsx",p.SourceCode+": authorized named template "+role);
-  var parsed=new TradeFileParser().Parse(new MemoryStream(result.FileContents),result.FileDownloadName,p.SourceCode,new(p.IsVerbatim?"AS_OF_SNAPSHOT":"EXPLICIT_RANGE",new(2026,1,1),new(2027,1,1)));
-  Check(parsed.Errors==1&&parsed.Issues.Single(i=>i.Severity=="ERROR").Code=="EMPTY_DATA_BATCH",p.SourceCode+": downloaded headers accepted; blank is not data");
+  var parsed=new TradeFileParser().Parse(new MemoryStream(result.FileContents),result.FileDownloadName,p.SourceCode,new(p.IsVerbatim?"AS_OF_SNAPSHOT":p.IsR1Monthly?"SELECTED_MONTH":"EXPLICIT_RANGE",new(2026,1,1),p.IsR1Monthly?new(2026,2,1):new(2027,1,1)),profileCode:p.Code);
+  Check(parsed.Errors==1&&parsed.Issues.Single(i=>i.Severity=="ERROR").Code=="EMPTY_DATA_BATCH",p.Code+": downloaded headers accepted; blank is not data");
  }
  try{await Controller(AccessRules.Logistics,p.SiteCode=="1000"?"6000":"1000").BlankTemplate(7,default);Check(false,"other site");}catch(IdentityFault e){Check(e.Status==403,p.SourceCode+": other-site denied");}
  try{await Controller(AccessRules.SystemAdmin,p.SiteCode).BlankTemplate(7,default);Check(false,"admin only");}catch(IdentityFault e){Check(e.Status==403,p.SourceCode+": admin-only denied");}

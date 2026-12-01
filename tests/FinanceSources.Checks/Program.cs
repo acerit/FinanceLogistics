@@ -28,6 +28,33 @@ ParsedFinanceFile Parse(FinanceSourceProfile profile,Dictionary<int,Dictionary<i
  try { FinanceSourcePolicy.RequireMonthlyProfile(json,oldRa,monthPolicy); Check(false,"Monthly RA rejects legacy selection"); }
  catch(PoImportFault) { Check(true,"Monthly RA rejects legacy selection"); }
 }
+// R1.04.A2: preserve legacy contracts; corrected Oracle header is a separate monthly profile.
+{
+ var p=FinanceSourceProfiles.CorrectedMonthlyRa; var v2=FinanceSourceProfiles.MonthlyRa; var v1=FinanceSourceProfiles.Get(p.SourceCode);
+ var m=new FinanceParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false);
+ var rows=Fixture.Rows(p);
+ Check(p.Width==29 && p.Fields.Length==29 && p.Fields.Single(f=>f.Property=="ReceiptDate").Header=="Receipt Date" && v2.Fields.Single(f=>f.Property=="ReceiptDate").Header=="Reeipt Date" && v1.Fields.Single(f=>f.Property=="ReceiptDate").Header=="Reeipt Date","RA V3 corrected header, legacy headers unchanged");
+ Check(FinanceSourceProfiles.Get(p.SourceCode,p.Code)==p && FinanceSourceProfiles.Get(p.SourceCode,v2.Code)==v2,"RA V3 and V2 separately registered");
+ rows[p.DataStart][16]=new("31/01/2026"); rows[p.DataStart][24]=new("01/02/2026");
+ Check(Parse(p,rows,m).Errors==0 && Parse(p,rows,m).Rows.Count(r=>r.Line is not null)==2,"RA V3 uses Apply GL Date, not Apply Date");
+ using(var input=Fixture.Write(p,rows)) Check(parser.Parse(input,"fixture.xlsx",p.SourceCode,m,profileCode:v2.Code).Issues.Any(i=>i.Code=="HEADER_MISMATCH"),"RA V2 rejects corrected V3 header");
+ using(var input=Fixture.Write(v2,Fixture.Rows(v2))) Check(parser.Parse(input,"fixture.xlsx",p.SourceCode,m,profileCode:p.Code).Issues.Any(i=>i.Code=="HEADER_MISMATCH"),"RA V3 rejects old V2 header");
+ rows[p.DataStart][24]=new("01/03/2026");
+ var outside=Parse(p,rows,m);
+ Check(outside.DataRows==2 && outside.Rows[0].Line is null && outside.Issues.Any(i=>i.Code=="WRONG_COVERAGE"),"RA V3 rejects exclusive end and retains raw row");
+ rows[p.DataStart][24]=new(null);
+ Check(Parse(p,rows,m).Issues.Any(i=>i.Code=="REQUIRED"),"RA V3 requires Apply GL Date");
+ Check(Parse(p,Fixture.Rows(p),m with {PeriodMode="EXPLICIT_RANGE"}).Issues.Any(i=>i.Code=="PERIOD_POLICY_UNSUPPORTED"),"RA V3 rejects explicit range");
+ Check(Parse(p,Fixture.Rows(p),m with {EndExclusive=new(2026,2,20)}).Issues.Any(i=>i.Code=="PERIOD_POLICY_UNSUPPORTED"),"RA V3 rejects partial month");
+ var json=System.Text.Json.JsonSerializer.Serialize(new {requiredProfile=p.Code});
+ FinanceSourcePolicy.RequireMonthlyProfile(json,p,m);Check(true,"RA V3 accepts bound month policy");
+ bool Rejected(string j,FinanceSourceProfile profile,FinanceParsePolicy pp){try{FinanceSourcePolicy.RequireMonthlyProfile(j,profile,pp);return false;}catch(PoImportFault e){return e.Code=="MONTHLY_PROFILE_REQUIRED";}}
+ Check(Rejected("{}",p,m)&&Rejected(json,v2,m)&&Rejected(json,p,m with {PeriodMode="YEAR_TO_PERIOD"})&&Rejected(json,p,m with {Start=new(2026,2,2)}),"RA V3 rejects missing binding, wrong profile and non-month policy");
+ string FrozenOptions(string end)=>System.Text.Json.JsonSerializer.Serialize(new {sourceCode=p.SourceCode,profile=p.Code,periodMode=m.PeriodMode,startDate="2026-02-01",endDateExclusive=end,allowCachedAmountFormulas=false,maxRows=10000,templateDefinition=new {profile=p.Code,schemaVersion=1}});
+ Check(FinanceSourcePolicy.Frozen(FrozenOptions("2026-03-01"),p)==m,"RA V3 frozen policy roundtrip");
+ bool badFrozen=false;try{FinanceSourcePolicy.Frozen(FrozenOptions("2026-02-20"),p);}catch(InvalidOperationException){badFrozen=true;}
+ Check(badFrozen,"RA V3 rejects partial frozen month");
+}
 foreach(var profile in FinanceSourceProfiles.All)
 {
  var rows=Fixture.Rows(profile);var parsed=Parse(profile,rows);
@@ -215,6 +242,21 @@ if(realIndex>=0)
   if(source=="EX_VND")Check(parsed.Rows.Single(x=>x.RecordNumber==398).Cells.Any(x=>x.CellReference=="H398"&&x.Text=="107919707931"),"VND real H398 extra value kept");
   Console.WriteLine($"PROFILE {source}: data={parsed.DataRows}, raw={parsed.Rows.Count}, errors={parsed.Errors}, warnings={parsed.Warnings}");
  }
+}
+// The supplied RA workbook spans several months. It must fail January submission,
+// not be filtered into a valid snapshot. Diagnostics contain coordinates, not cell values.
+var raR1Index=Array.IndexOf(args,"--r1-ra-real-file");
+if(raR1Index>=0)
+{
+ if(args.Length!=2||raR1Index!=0)throw new ArgumentException("Usage: --r1-ra-real-file <absolute Receipt_Application.xlsx path>");
+ var p=FinanceSourceProfiles.CorrectedMonthlyRa;
+ using var input=File.OpenRead(args[1]);
+ var actual=parser.Parse(input,"Receipt_Application.xlsx",p.SourceCode,new("SELECTED_MONTH",new(2026,1,1),new(2026,2,1),false),profileCode:p.Code);
+ var typed=actual.Rows.Count(r=>r.Line is not null);
+ var coverage=actual.Issues.Count(i=>i.Severity=="ERROR"&&i.Code=="WRONG_COVERAGE");
+ Console.WriteLine($"RA V3 January negative test: Raw={actual.Rows.Count} Data={actual.DataRows} Typed={typed} Errors={actual.Errors} WrongCoverage={coverage} Warnings={actual.Warnings}");
+ foreach(var issue in actual.Issues.Where(i=>i.Severity=="ERROR"&&i.Code!="WRONG_COVERAGE").Take(15))Console.WriteLine($"ERROR {issue.Code} row={issue.RecordNumber} column={issue.Column}");
+ Check(actual.Rows.Count==22 && actual.DataRows==22 && typed==3 && coverage==19 && actual.Errors==19,"RA real multi-month workbook rejected for January, all 22 raw rows retained");
 }
 Console.WriteLine($"Completed {checks} checks. SQL/AD/Windows/concurrency integration is a separate required gate.");
 record Cell(string? Value,string Type="inlineStr",string? Formula=null,string? FormulaKind=null,string? SharedId=null,string? Range=null);

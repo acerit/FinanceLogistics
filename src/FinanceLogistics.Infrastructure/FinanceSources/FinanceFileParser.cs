@@ -30,6 +30,8 @@ public sealed class FinanceFileParser
             if(Path.GetExtension(fileName).ToLowerInvariant()!=".xlsx")throw new InvalidDataException("Profile requires native XLSX.");
             if(policy.MaxRows<1||policy.MaxRows>FinanceSourceProfiles.MaxRows||policy.EndExclusive<=policy.Start
                 ||policy.PeriodMode is not ("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException("Invalid parsing policy.");
+            if(p.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode && !FinanceSourcePolicy.IsExactMonth(policy))
+            {result.Issues.Add(new("ERROR","PERIOD_POLICY_UNSUPPORTED",null,"RA V3 requires an exact calendar month."));return result;}
             var book=FinanceXlsxReader.Read(stream,p,ct);
             if(!CheckHeaders(book,p,result))return result;
             var seen=new Dictionary<string,int>(StringComparer.Ordinal);var ended=false;var literals=0;var subtotals=0;

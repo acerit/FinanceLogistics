@@ -22,7 +22,7 @@ public sealed partial class SqlFinanceImportService
         {
             var legacy=$"(SELECT {aggregate}([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId)";
             return definition.SourceCode=="RECEIPT_APPLICATION"
-                ? $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile')='{FinanceSourceProfiles.MonthlyRaCode}' THEN (SELECT {aggregate}([ApplyGlDate]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END"
+                ? $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile') IN ('{FinanceSourceProfiles.MonthlyRaCode}','{FinanceSourceProfiles.CorrectedMonthlyRaCode}') THEN (SELECT {aggregate}([ApplyGlDate]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END"
                 : legacy;
         }
         await using var cmd = c.Command($"""

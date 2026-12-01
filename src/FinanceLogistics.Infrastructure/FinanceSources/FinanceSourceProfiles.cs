@@ -153,5 +153,12 @@ public static class FinanceSourceProfiles
         Code=MonthlyRaCode, CoverageProperty="ApplyGlDate",
         Fields=All.Single(p=>p.SourceCode=="RECEIPT_APPLICATION").Fields.Select(f=>f.Property=="ApplyGlDate" ? f with { Required=true } : f).ToArray()
     };
-    public static IEnumerable<FinanceSourceProfile> Registered => All.Append(MonthlyRa);
+    public const string CorrectedMonthlyRaCode = "RA_ORACLE_XXARR019_V3_MONTHLY";
+    // Oracle corrected E28 from Reeipt Date to Receipt Date. Keep V1 and V2 immutable.
+    public static readonly FinanceSourceProfile CorrectedMonthlyRa = MonthlyRa with {
+        Code=CorrectedMonthlyRaCode,
+        Fields=MonthlyRa.Fields.Select(f=>f.Property=="ReceiptDate" ? f with { Header="Receipt Date" } : f).ToArray()
+    };
+    public static bool IsMonthlyRa(string code) => code is MonthlyRaCode or CorrectedMonthlyRaCode;
+    public static IEnumerable<FinanceSourceProfile> Registered => All.Append(MonthlyRa).Append(CorrectedMonthlyRa);
 }

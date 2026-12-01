@@ -29,13 +29,18 @@ public static class FinanceSourcePolicy
         catch(Exception e) when(e is JsonException or KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException)
         {throw new PoImportFault(409,"FINANCE_PERIOD_POLICY_REQUIRED","Chưa cấu hình cách nhận dữ liệu Finance theo tháng/lũy kế/phạm vi cụ thể. Không tự suy đoán từ tên file.");}
     }
+    public static bool IsExactMonth(FinanceParsePolicy policy) =>
+        policy.PeriodMode=="SELECTED_MONTH" && policy.Start.Day==1 &&
+        policy.EndExclusive>policy.Start && policy.EndExclusive.AddDays(-1).Year==policy.Start.Year &&
+        policy.EndExclusive.AddDays(-1).Month==policy.Start.Month && policy.EndExclusive.Day==1;
     // Opt-in profile binding for new monthly requirements. Existing snapshots have no requiredProfile.
     public static void RequireMonthlyProfile(string json, FinanceSourceProfile profile, FinanceParsePolicy policy)
     {
         using var d=JsonDocument.Parse(json); var r=d.RootElement;
         var bound=r.TryGetProperty("requiredProfile",out var v);
-        if ((profile.Code==FinanceSourceProfiles.MonthlyRaCode && !bound)
-            || (bound && (v.ValueKind!=JsonValueKind.String || v.GetString()!=profile.Code || policy.PeriodMode!="SELECTED_MONTH")))
+        if ((FinanceSourceProfiles.IsMonthlyRa(profile.Code) && !bound)
+            || (bound && (v.ValueKind!=JsonValueKind.String || v.GetString()!=profile.Code || policy.PeriodMode!="SELECTED_MONTH"))
+            || (profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode && !IsExactMonth(policy)))
             throw new PoImportFault(409,"MONTHLY_PROFILE_REQUIRED","Select the template assigned to this monthly requirement.");
     }
     public static FinanceParsePolicy Frozen(string options,FinanceSourceProfile profile)
@@ -43,10 +48,13 @@ public static class FinanceSourcePolicy
         using var d=JsonDocument.Parse(options);var r=d.RootElement;
         if(r.GetProperty("sourceCode").GetString()!=profile.SourceCode||r.GetProperty("profile").GetString()!=profile.Code
             ||!Supports(profile,r.GetProperty("templateDefinition").GetRawText()))throw new InvalidOperationException("Frozen profile mismatch.");
-        if(profile.Code==FinanceSourceProfiles.MonthlyRaCode&&r.GetProperty("periodMode").GetString()!="SELECTED_MONTH")
+        if(FinanceSourceProfiles.IsMonthlyRa(profile.Code)&&r.GetProperty("periodMode").GetString()!="SELECTED_MONTH")
             throw new InvalidOperationException("Frozen monthly RA policy mismatch.");
-        return new(r.GetProperty("periodMode").GetString()!,DateOnly.ParseExact(r.GetProperty("startDate").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
+        var policy = new FinanceParsePolicy(r.GetProperty("periodMode").GetString()!,DateOnly.ParseExact(r.GetProperty("startDate").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
             DateOnly.ParseExact(r.GetProperty("endDateExclusive").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
             r.GetProperty("allowCachedAmountFormulas").GetBoolean(),r.GetProperty("maxRows").GetInt32());
+        if(profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode && !IsExactMonth(policy))
+            throw new InvalidOperationException("Frozen corrected monthly RA requires an exact calendar month.");
+        return policy;
     }
 }

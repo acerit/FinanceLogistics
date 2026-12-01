@@ -1,5 +1,5 @@
 import { createIdentityClient } from './api-client.mjs';
-import { canConfirm, needsPolling, previewCells, templatePresentation, coverageLabel } from './nk-ui-rules.mjs';
+import { canConfirm, needsPolling, previewCells, templatePresentation, coverageLabel, permittedNkProfile } from './nk-ui-rules.mjs';
 const api = createIdentityClient();
 const $ = id => document.getElementById(id);
 import {
@@ -17,7 +17,7 @@ function message(text, kind = '') { $('message').textContent = text; $('message'
 function stopPolling() { clearTimeout(timer); }
 function selectedTemplate() { return templates.find(t => t.templateVersionId === $('template').value); }
 function permittedProfile(profile) {
-  return sourceCode === 'NK_1000' ? profile === 'NK_1000_HEADER1_44_V5' : profile === 'NK_6000_HEADER1_V4';
+  return permittedNkProfile(sourceCode,profile);
 }
 function drawTemplate() {
   const view = templatePresentation(selectedTemplate());
@@ -251,7 +251,7 @@ await action(async () => {
   $('source').value=sourceCode;$('sourceTitle').textContent=sourceLabels[sourceCode];
   [requirements, templates] = await Promise.all([api.request(`${base}/periods`), api.request(`${base}/templates`)]);
   $('period').replaceChildren(...requirements.map(p => new Option(p.periodCode, p.periodId)));
-  // Historical profiles remain readable; new NK_1000 requires 44-column V5, NK_6000 remains V4.
+  // Show only supported site-specific upload profiles; the server enforces requirement binding.
   templates = templates.filter(t=>permittedProfile(t.profile));
   templates.sort((a,b)=>Number(b.versionNo)-Number(a.versionNo));
   $('template').replaceChildren(...templates.map(t => new Option(templatePresentation(t).label, t.templateVersionId)));

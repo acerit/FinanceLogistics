@@ -6,7 +6,9 @@ public sealed record NkSourceProfile(string SourceCode,string Code,string SiteCo
 {
     public int SchemaVersion { get; init; } = 1;
     public bool UsesCachedValues => SchemaVersion >= 2;
-    public bool HasEecField => Code == "NK_1000_HEADER1_43_V6";
+    public bool HasEecField => Code is "NK_1000_HEADER1_43_V6" or NkSourceProfiles.R1Site1000Code;
+    public bool IsR1Layout => Code is NkSourceProfiles.R1Site1000Code or NkSourceProfiles.R1Site6000Code;
+    public bool RequiresMonthlyPolicy => HasEecField || IsR1Layout;
     public string FormulaPolicy => UsesCachedValues ? "CACHED_VALUE_ONLY" : "LITERAL_ONLY";
     public string ScopeCode => "SITE_"+SiteCode;
     public int DataStart => HeaderRows.Length+1;
@@ -17,11 +19,13 @@ public sealed record NkSourceProfile(string SourceCode,string Code,string SiteCo
 }
 public static class NkSourceProfiles
 {
+    public const string R1Site1000Code="NK_1000_HEADER1_44_V7";
+    public const string R1Site6000Code="NK_6000_HEADER1_31_V5";
     public const int MaxRows=10000;
     public const long MaxBytes=10*1024*1024;
     public static NkSourceProfile Get(string source) => All.SingleOrDefault(p=>p.SourceCode==source)
         ?? throw new PoImportFault(404,"NK_SOURCE_NOT_FOUND","Nguồn nhập khẩu này chưa được hỗ trợ.");
-    public static NkSourceProfile Get(string source, string profileCode) => All.Concat(V2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(HeaderOneV5).Concat(HeaderOneV6)
+    public static NkSourceProfile Get(string source, string profileCode) => All.Concat(V2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(HeaderOneV5).Concat(HeaderOneV6).Concat(R1Layouts)
         .SingleOrDefault(p=>p.SourceCode==source && p.Code==profileCode)
         ?? throw new PoImportFault(409,"NK_PROFILE_UNSUPPORTED","Profile không thuộc nguồn nhập khẩu đã chọn.");
     public static readonly NkSourceProfile[] All = [
@@ -190,8 +194,24 @@ public static class NkSourceProfiles
 
     public static readonly NkSourceProfile[] HeaderOneV6 = [BuildNk1000Header43V6()];
 
-    public static bool IsUploadProfile(NkSourceProfile p) => p.Code is
+    public static readonly NkSourceProfile[] R1Layouts = [BuildR1Layout(HeaderOneV6.Single(),true),BuildR1Layout(HeaderOneV4.Single(p=>p.SiteCode=="6000"),false)];
+
+    public static bool IsUploadProfile(NkSourceProfile p) => p.IsR1Layout || p.Code is
         "NK_1000_HEADER1_44_V5" or "NK_1000_HEADER1_43_V6" or "NK_6000_HEADER1_V4";
+
+    private static NkSourceProfile BuildR1Layout(NkSourceProfile prior,bool eec)
+    {
+        // New R1 contracts: preserve old field types and property names, not old header text.
+        string[] common=["Souce","Receipt Num","Trx Date","PO Num","Receipt QTY","PO Unit Price","PO Line","PO Curr","PO Rate Date","PO Rate","Receipt Rate","Receipt Rate Date","Purchase Functional Amount","Invoice No.","Invoice Functional Amount","Invoice Amount","Line Description","Product Line","AWB/BL No.","Draft Declaration No.","Final Declaration No.","Declaration  Date","Declaration Type","Contract No.","Contract Date","Freight","Imported Tax","Taxable Amount","Declaration Rate","VAT Rate","VAT Amount"];
+        string[] extra=["Has EEC","RMN","Energy Efficiency Certificate (EEC)","Energy Efficiency Certificate Date (EEC Date)","EEC Invoice No.","EEC invoice Date","Certificate of Conformity to Technical Regulations No. (COC)","COC Date","Expired Date","COC Invoice No.","COC Invoice Date","Declaration of Conformity to Technical Regulations","Declaration of COC Date"];
+        string[] headers=eec ? [..common,..extra] : common;
+        var fields=prior.Fields.OrderBy(f=>f.Column).ToList();
+        fields.Insert(17,new NkField("ProductLine","Product Line",18,NkFieldKind.Identifier,500,false));
+        if(fields.Count!=headers.Length || fields[18].Property!="AwbBlNumber" || fields[30].Property!="VatAmount" || (eec && fields[31].Property!="HasEec"))
+            throw new InvalidOperationException("R1 NK layout mapping mismatch.");
+        var mapped=fields.Select((f,i)=>f with {Column=i+1,Header=headers[i]}).ToArray();
+        return prior with {Code=eec?R1Site1000Code:R1Site6000Code,SchemaVersion=eec?7:5,HeaderRows=[headers],Fields=mapped};
+    }
 
     private static NkSourceProfile BuildNk1000Header43V6()
     {

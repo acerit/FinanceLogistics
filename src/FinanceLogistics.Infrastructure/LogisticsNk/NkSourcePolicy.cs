@@ -52,10 +52,10 @@ public static class NkSourcePolicy
                 throw new FormatException();
             var mode=r.GetProperty("logisticsPeriodMode").GetString();
             var bound=r.TryGetProperty("requiredProfile",out var required);
-            if((profile.HasEecField&&!bound)||(bound&&(required.ValueKind!=JsonValueKind.String||required.GetString()!=profile.Code)))
+            if((profile.RequiresMonthlyPolicy&&!bound)||(bound&&(required.ValueKind!=JsonValueKind.String||required.GetString()!=profile.Code)))
                 throw new FormatException("NK template binding mismatch.");
-            if(profile.HasEecField&&(mode!="SELECTED_MONTH"||periodStart.Day!=1||periodEnd!=periodStart.AddMonths(1)))
-                throw new FormatException("V6 requires an exact calendar month.");
+            if(profile.RequiresMonthlyPolicy&&(mode!="SELECTED_MONTH"||periodStart.Day!=1||periodEnd!=periodStart.AddMonths(1)))
+                throw new FormatException("This NK profile requires an exact calendar month.");
             var eecSeverity=EecSeverity(r,profile);
             var first=mode switch {
                 "SELECTED_MONTH"=>periodStart,
@@ -82,8 +82,8 @@ public static class NkSourcePolicy
         var mode=r.GetProperty("periodMode").GetString()!;
         var start=DateOnly.ParseExact(r.GetProperty("startDate").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture);
         var end=DateOnly.ParseExact(r.GetProperty("endDateExclusive").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture);
-        if(profile.HasEecField&&(mode!="SELECTED_MONTH"||start.Day!=1||end!=start.AddMonths(1)))
-            throw new FormatException("Frozen V6 month mismatch.");
+        if(profile.RequiresMonthlyPolicy&&(mode!="SELECTED_MONTH"||start.Day!=1||end!=start.AddMonths(1)))
+            throw new FormatException("Frozen NK month mismatch.");
         return new(mode,start,end,profile.UsesCachedValues,r.GetProperty("maxRows").GetInt32(),EecSeverity(r,profile));
     }
 }

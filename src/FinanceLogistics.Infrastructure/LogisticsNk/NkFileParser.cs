@@ -36,9 +36,10 @@ public sealed class NkFileParser
             if(!stream.CanSeek||stream.Length>NkSourceProfiles.MaxBytes||policy.MaxRows<1||policy.MaxRows>NkSourceProfiles.MaxRows
                 ||policy.EndExclusive<=policy.Start||policy.EndExclusive.DayNumber-policy.Start.DayNumber>3660||policy.AllowCachedAmountFormulas!=p.UsesCachedValues
                 ||policy.PeriodMode is not ("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException("Invalid NK policy.");
-            if(p.HasEecField && (policy.EecBlankSeverity is not ("WARNING" or "ERROR")
-                ||policy.PeriodMode!="SELECTED_MONTH"||policy.Start.Day!=1||policy.EndExclusive!=policy.Start.AddMonths(1)))
-                throw new InvalidDataException("V6 requires a frozen monthly EEC policy.");
+            if(p.RequiresMonthlyPolicy && (policy.PeriodMode!="SELECTED_MONTH"||policy.Start.Day!=1||policy.EndExclusive!=policy.Start.AddMonths(1)))
+                throw new InvalidDataException("This NK profile requires an exact calendar month.");
+            if(p.HasEecField && policy.EecBlankSeverity is not ("WARNING" or "ERROR"))
+                throw new InvalidDataException("This NK profile requires a frozen EEC policy.");
             var book=NkXlsxReader.Read(stream,p,ct);
             if(!CheckHeaders(book,p,result))return result;
             var actualSheet=book.ActualSheetName??p.Sheet;
@@ -141,6 +142,9 @@ public sealed class NkFileParser
                             values[f.Property]=normalized;break;
                     }
                 }
+                // A site-specific R1 workbook must not carry rows belonging to another site.
+                if(p.IsR1Layout && !string.Equals(values.GetValueOrDefault("SourceCodeText") as string,p.SiteCode=="1000"?"AGBS":"CSS",StringComparison.OrdinalIgnoreCase))
+                    Issue("ERROR","SOURCE_SITE_MISMATCH",p.Fields[0],$"A{record}: Souce must match the selected site (AGBS for 1000, CSS for 6000).");
                 if(values.GetValueOrDefault(p.CoverageProperty) is DateOnly day&&(day<policy.Start||day>=policy.EndExclusive))
                     Issue("ERROR","WRONG_COVERAGE",p.Fields[2],$"C{record}: Trx Date nằm ngoài [{policy.Start:yyyy-MM-dd}, {policy.EndExclusive:yyyy-MM-dd}); giữ raw, không tự lọc bỏ dòng.");
                 if(values.Values.OfType<decimal>().Any(x=>x<0))Issue("WARNING","NEGATIVE_VALUE",null,"Có số âm; giữ nguyên, chưa áp quy tắc báo cáo.");

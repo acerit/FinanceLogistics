@@ -12,13 +12,16 @@ if(args.Contains("--inspect"))
 {
     try
     {
-        var source=Arg("--source");var p=NkSourceProfiles.V2.Single(x=>x.SourceCode==source);
+        var source=Arg("--source");var p=args.Contains("--profile")?NkSourceProfiles.Get(source,Arg("--profile")):NkSourceProfiles.V2.Single(x=>x.SourceCode==source);
+        if(args.Contains("--profile")&&!p.IsR1Layout)throw new ArgumentException("Explicit inspection profile must be an R1 layout.");
         var path=Path.GetFullPath(Arg("--file"));
         var first=DateOnly.ParseExact(Arg("--start"),"yyyy-MM-dd",CultureInfo.InvariantCulture);
         var end=DateOnly.ParseExact(Arg("--end-exclusive"),"yyyy-MM-dd",CultureInfo.InvariantCulture);
         if(end<=first)throw new ArgumentException("end-exclusive must be after start");
         using var file=File.OpenRead(path);var hash=Convert.ToHexString(SHA256.HashData(file));file.Position=0;
-        var result=parser.Parse(file,Path.GetFileName(path),source,policy with {Start=first,EndExclusive=end},profileCode:p.Code);
+        var inspectionPolicy=p.IsR1Layout?new NkParsePolicy("SELECTED_MONTH",first,end,true,EecBlankSeverity:p.HasEecField?"WARNING":null):policy with {Start=first,EndExclusive=end};
+        if(p.IsR1Layout&&(first.Day!=1||end!=first.AddMonths(1)))throw new ArgumentException("R1 inspection requires one exact calendar month.");
+        var result=parser.Parse(file,Path.GetFileName(path),source,inspectionPolicy,profileCode:p.Code);
         var summary=new {Mode="INSPECTION_NOT_APPROVAL",Source=source,Profile=p.Code,Sheet=p.Sheet,File=Path.GetFileName(path),Sha256=hash,
             CoverageStart=first,CoverageEndExclusive=end,Raw=result.DataRows,Typed=result.Rows.Count(x=>x.Line is not null),
             ERROR=result.Errors,WARNING=result.Warnings,SuggestedBatchStatus=result.Errors==0?"READY":"INVALID",
@@ -128,6 +131,40 @@ foreach(var severity in new[]{"WARNING","ERROR"})
 }
 try { NkSourcePolicy.Resolve(V6Policy("WARNING"),monthStart,monthEnd,v5);Check(false,"Wrong profile binding"); } catch(FinanceLogistics.Application.Imports.PoImportFault) {Check(true,"Wrong profile binding rejected");}
 try { NkSourcePolicy.Resolve(V6Policy("OPTIONAL"),monthStart,monthEnd,v6);Check(false,"Invalid severity"); } catch(FinanceLogistics.Application.Imports.PoImportFault) {Check(true,"Invalid severity rejected");}
+// R1: both site contracts extend prior versions, keep old snapshots intact.
+foreach(var p in NkSourceProfiles.R1Layouts)
+{
+    var tag=p.Code+" ";var eec=p.SiteCode=="1000";
+    var month=new NkParsePolicy("SELECTED_MONTH",monthStart,monthEnd,true,EecBlankSeverity:eec?"WARNING":null);
+    var r=Fixture.Rows(p);
+    foreach(var i in new[]{2,3}) { r[i][1]=new(eec?"AGBS":"CSS"); r[i][18]=new("PL-001"); if(eec)r[i][32]=new("Y"); }
+    Check(p.Width==(eec?44:31)&&p.Fields[17].Property=="ProductLine"&&p.Fields[18].Property=="AwbBlNumber"&&p.Fields[30].Property=="VatAmount"&&p.HasEecField==eec&&(!eec||p.Fields[31].Property=="HasEec"),tag+"exact layout");
+    Check(NkSourceProfiles.Get(p.SourceCode,p.Code)==p&&NkSourceProfiles.IsUploadProfile(p)&&NkSourcePolicy.Supports(NkSourceProfiles.Get(p.SourceCode),Template(p)),tag+"registered upload and template");
+    var result=Parse(p,r,month);
+    Check(result.Errors==0&&result.DataRows==2&&result.Rows.All(x=>x.Line is not null&&(string?)x.Line["ProductLine"]=="PL-001"),tag+"Product Line mapping");
+    r[2].Remove(18);result=Parse(p,r,month);
+    Check(result.Errors==0&&result.Rows[0].Line!["ProductLine"] is null,tag+"nullable Product Line");
+    r[2][18]=new(new string('A',501));Check(Parse(p,r,month).Issues.Any(x=>x.Code=="TEXT_TOO_LONG"),tag+"Product Line length");r[2].Remove(18);
+    r[2][1]=new(eec?"CSS":"AGBS");result=Parse(p,r,month);
+    Check(result.Errors==1&&result.DataRows==2&&result.Rows[0].Line is null&&result.Issues.Any(x=>x.Code=="SOURCE_SITE_MISMATCH"),tag+"cross-site row blocked");
+    r[2][1]=new(eec?"AGBS":"CSS");r[2][3]=new("01/03/2026");
+    Check(Parse(p,r,month).Issues.Any(x=>x.Code=="WRONG_COVERAGE"),tag+"wrong month blocked");r[2][3]=new("12/02/2026");
+    Check(Parse(p,r,month with {PeriodMode="EXPLICIT_RANGE"}).Errors>0,tag+"non-month policy blocked");
+    string Bound(string profile)=>JsonSerializer.Serialize(new {ingestionMode="SNAPSHOT",maxBytes=10485760,maxRows=10000,coverageProperty="TransactionDate",dateTextCentury=2000,logisticsPeriodMode="SELECTED_MONTH",requiredProfile=profile,eecBlankSeverity="WARNING"});
+    Check(NkSourcePolicy.Resolve(Bound(p.Code),monthStart,monthEnd,p)==month,tag+"bound monthly policy");
+    try{NkSourcePolicy.Resolve(Bound(eec?v6.Code:site6000.Code),monthStart,monthEnd,p);Check(false,tag+"wrong profile");}catch(PoImportFault){Check(true,tag+"wrong profile blocked");}
+    var frozen=JsonSerializer.Serialize(new {sourceCode=p.SourceCode,scopeCode=p.ScopeCode,profile=p.Code,coverageProperty=p.CoverageProperty,dateTextCentury=2000,templateDefinition=JsonSerializer.Deserialize<JsonElement>(Template(p)),allowCachedAmountFormulas=true,formulaPolicy=p.FormulaPolicy,periodMode="SELECTED_MONTH",startDate="2026-02-01",endDateExclusive="2026-03-01",maxRows=10000,eecBlankSeverity=month.EecBlankSeverity});
+    Check(NkSourcePolicy.Frozen(frozen,p)==month,tag+"frozen policy");
+    if(eec){
+        r[2].Remove(32);result=Parse(p,r,month);
+        Check(result.Errors==0&&result.Rows[0].Line!["HasEec"] is null&&result.Issues.Any(x=>x.Code=="EEC_MISSING"&&x.Severity=="WARNING"),tag+"blank EEC warning");
+        r[2][32]=new("N");result=Parse(p,r,month);
+        Check(result.Errors==0&&(string?)result.Rows[0].Line!["HasEec"]=="N"&&result.Issues.Any(x=>x.Code=="EEC_NOT_AVAILABLE"),tag+"N EEC warning");
+        r[2][32]=new("X");Check(Parse(p,r,month).Issues.Any(x=>x.Code=="EEC_INVALID"),tag+"invalid EEC blocked");
+    }else{
+        r[2][32]=new("Y");Check(Parse(p,r,month).Issues.Any(x=>x.Code=="UNMAPPED_CELL"),tag+"no EEC column allowed");
+    }
+}
 if(args.Contains("--write-samples"))
 {
     var folder=Path.GetFullPath(Arg("--write-samples"));Directory.CreateDirectory(folder);

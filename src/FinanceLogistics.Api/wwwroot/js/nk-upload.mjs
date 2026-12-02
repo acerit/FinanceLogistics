@@ -1,4 +1,5 @@
 import { createIdentityClient } from './api-client.mjs';
+import { handoffSelection, downloadHandoff, handoffErrorMessage } from './po-handoff-ui.mjs';
 import { canConfirm, needsPolling, previewCells, templatePresentation, coverageLabel, permittedNkProfile } from './nk-ui-rules.mjs';
 const api = createIdentityClient();
 const $ = id => document.getElementById(id);
@@ -7,9 +8,9 @@ import {
     STATUS_LABELS as labels
 } from './ui-labels.mjs';
 let sourceCode='',base='';
-$('source').addEventListener('change',()=>{location.href=`/nk-upload.html?source=${encodeURIComponent($('source').value)}`;});
+$('source').addEventListener('change',()=>{handoffEpoch++;location.href=`/nk-upload.html?source=${encodeURIComponent($('source').value)}`;});
 let user, requirements = [], templates = [], requirement = null, batch = null;
-let policyReady=false;
+let policyReady=false, handoffPolicy=null, handoffBusy=false, handoffEpoch=0, handoffSessionEnding=false;
 let timer, epoch = 0, previewEpoch = 0, expectedVersion = null, stale = false, busy = false;
 let rowRequest=0, issueRequest=0, historyRequest=0;
 let rowPage = 1, issuePage = 1, historyPage = 1, rowData = null;
@@ -19,13 +20,30 @@ function selectedTemplate() { return templates.find(t => t.templateVersionId ===
 function permittedProfile(profile) {
   return permittedNkProfile(sourceCode,profile);
 }
+function selectedHandoff() {
+  return handoffSelection({ sourceCode, periodId:$('period').value,
+    periodCode:$('period').selectedOptions[0]?.textContent, requirement,
+    policy:policyReady?handoffPolicy:null, profile:selectedTemplate()?.profile });
+}
+function handoffControls() {
+  const selection=selectedHandoff();
+  $('downloadHandoff').disabled=busy || handoffBusy || handoffSessionEnding || !selection;
+  $('handoffHint').textContent=selection
+    ? `${selection.site} · ${selection.sourceValue} only · ${selection.width} columns · ${selection.periodCode}. Server checks the confirmed PO version.`
+    : 'Select an open monthly requirement and the current Import template.';
+}
+function handoffStatus(text, kind='') {
+  $('handoffStatus').textContent=text; $('handoffStatus').className=kind;
+}
 function drawTemplate() {
   const view = templatePresentation(selectedTemplate());
   $('templateHint').textContent = view.hint;
   $('file').accept = view.accept;
+  handoffEpoch++; handoffStatus(''); handoffControls();
   $('downloadTemplate').disabled = busy || !permittedProfile(selectedTemplate()?.profile);
 }
 function controls() {
+  handoffControls();
   $('downloadTemplate').disabled = busy || !permittedProfile(selectedTemplate()?.profile);
   $('upload').disabled = busy || !policyReady || !requirement || requirement.periodStatus !== 'OPEN' || !templates.length;
   $('source').disabled=busy; $('period').disabled = busy; $('template').disabled = busy; $('file').disabled = busy;
@@ -43,7 +61,7 @@ async function action(fn) {
     if (error.code === 'REQUIREMENT_CHANGED') stale = true;
     message(errorMessage(error), 'error');
     if (error.status === 401) {
-      stopPolling(); stale = true;
+      stopPolling(); stale = true; handoffSessionEnding=true; handoffEpoch++;
       message(`${errorMessage(error)} Sign in again from the dashboard, then reopen the Import page.`, 'error');
     }
     controls();
@@ -159,7 +177,7 @@ async function poll(id, stamp) {
 }
 async function choosePeriod() {
   stopPolling(); const stamp = ++epoch; previewEpoch++;
-  policyReady=false; $('policyRange').textContent='';
+  policyReady=false; handoffPolicy=null; handoffEpoch++; handoffStatus(''); $('policyRange').textContent='';
   requirement = null; batch = null; expectedVersion = null; rowData = null; historyPage = 1;
   $('issueCode').replaceChildren(new Option('All',''));
   ['previewTable', 'issuesTable', 'historyTable', 'issueSummary'].forEach(id => $(id).replaceChildren());
@@ -171,7 +189,7 @@ async function choosePeriod() {
   if (!requirement) throw new Error('No submission requirement exists for this source and period.');
   const policy=await api.request(`${base}/requirements/${requirement.requirementId}/policy`);
   if(stamp!==epoch)return;
-  policyReady=true;
+  policyReady=true; handoffPolicy=policy;
   const modes={EXPLICIT_RANGE:'Configured Range',YEAR_TO_PERIOD:'Year to Date',SELECTED_MONTH:'Selected Month'};
   $('policyRange').textContent=`${modes[policy.periodMode]||policy.periodMode}: Trx Date from ${policy.coverageStart} to before ${policy.coverageEndExclusive}. Submit a complete snapshot, not just changed rows.`;
   $('active').textContent = requirement.activeBatchId ? `Version ${requirement.activeVersionNo} · ID ${requirement.activeBatchId}` : 'No confirmed version';
@@ -184,6 +202,24 @@ function saveBlob(blob, name) {
   link.href = url; link.download = name; document.body.append(link); link.click(); link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+$('downloadHandoff').addEventListener('click',async()=>{
+  const selection=selectedHandoff();
+  if (!selection || busy || handoffBusy || handoffSessionEnding) return;
+  const stamp=handoffEpoch;
+  const current=()=>stamp===handoffEpoch && !handoffSessionEnding && selectedHandoff()?.key===selection.key;
+  handoffBusy=true; handoffControls(); handoffStatus('Requesting Finance PO Handoff…');
+  try {
+    if (await downloadHandoff(api,selection,current,saveBlob) && current())
+      handoffStatus('Workbook download requested. Keep the Finance columns unchanged.','success');
+  } catch(error) {
+    if (current()) {
+      if (error.status===401) { stopPolling(); stale=true; handoffSessionEnding=true; controls(); }
+      handoffStatus(handoffErrorMessage(error),'error');
+    }
+  } finally {
+    handoffBusy=false; handoffControls();
+  }
+});
 $('downloadTemplate').addEventListener('click',()=>action(async()=>{
   const t=selectedTemplate();if(!t||busy||!permittedProfile(t.profile))return;
   saveBlob(await api.download(`${base}/templates/${encodeURIComponent(t.templateVersionId)}/file`),`${sourceCode}_template_${t.versionNo}.xlsx`);
@@ -238,8 +274,9 @@ for (const [prefix, getPage, setPage, load] of [
   $(prefix + 'Previous').addEventListener('click', () => action(async () => { setPage(Math.max(1, getPage() - 1)); await load(); }));
   $(prefix + 'Next').addEventListener('click', () => action(async () => { setPage(getPage() + 1); await load(); }));
 }
-$('logout').addEventListener('click', () => action(async () => { stopPolling(); await api.logout(); location.href = '/login.html'; }));
-window.addEventListener('pagehide', stopPolling);
+$('logout').addEventListener('click', () => action(async () => { handoffSessionEnding=true; handoffEpoch++; handoffControls(); stopPolling(); await api.logout(); location.href = '/login.html'; }));
+window.addEventListener('pagehide', () => { handoffEpoch++; stopPolling(); });
+window.addEventListener('pageshow', event => { if(event.persisted) location.reload(); });
 await action(async () => {
   user = await api.me();
   const allowed=await api.request('/api/logistics/nk/sources');

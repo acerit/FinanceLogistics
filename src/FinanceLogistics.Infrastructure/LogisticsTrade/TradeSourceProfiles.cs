@@ -8,7 +8,9 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
  public bool IsR1Export => SchemaVersion==6 && SourceCode.StartsWith("XK_",StringComparison.Ordinal);
  public bool IsR1Other => SchemaVersion==6 && SourceCode.StartsWith("OTHER_",StringComparison.Ordinal);
  public bool IsR1Monthly => IsR1Export || IsR1Other;
+ public bool IsR1Pin => SchemaVersion==6 && SourceCode=="PIN_TEST_1000" && IsVerbatim;
  public bool RequiresMonthlyPolicy => SchemaVersion==5 || IsR1Monthly;
+ public bool RequiresProfileBinding => RequiresMonthlyPolicy || IsR1Pin;
  public bool UsesCachedValues=>true;
  public bool RaPaymentOutputOnly=>SchemaVersion==2&&SourceCode.StartsWith("XK_",StringComparison.Ordinal);
  public string FormulaPolicy=>IsVerbatim?"PRESERVE_SOURCE":"CACHED_VALUE_ONLY";
@@ -19,7 +21,7 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
 public static class TradeSourceProfiles {
  public const int MaxRows=10000; public const long MaxBytes=10*1024*1024;
  public static TradeSourceProfile Get(string source)=>All.SingleOrDefault(p=>p.SourceCode==source)??throw new PoImportFault(404,"TRADE_SOURCE_NOT_SUPPORTED","Nguồn chưa có mẫu được triển khai.");
- public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).Concat(R1ExportV6).Concat(R1OtherV6).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
+ public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).Concat(R1ExportV6).Concat(R1OtherV6).Concat(R1PinV6).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
  private static readonly TradeSourceProfile[] Original=[
 new("OTHER_IMPORT_6000","OTHER_IMPORT_6000_WORKBOOK_V1","6000","báo cáo OTHER NHẬP khẩu 2026","OtherTradeLine","DeclarationDate",false,[
  new("SourceCodeText","Souce",1,TradeFieldKind.Text,4000,false,false),
@@ -257,6 +259,13 @@ private static TradeSourceProfile RealXkProfile(TradeSourceProfile old)
         return p with { Code=p.SourceCode+"_HEADER1_V6_MONTHLY", SchemaVersion=6,
             Fields=fields.Select((f,i)=>f with {Column=i+1,Header=headers[i]}).ToArray() };
     }).ToArray();
+    // Pin Test is a full, verbatim snapshot. Do not filter by certificate dates.
+    public static readonly TradeSourceProfile[] R1PinV6 = [
+        Choose(HeaderOneV4.Single(p=>p.SourceCode=="PIN_TEST_1000"),
+            "PIN_TEST_1000_HEADER1_V6_SNAPSHOT", "8-Pin test", 1,
+            new[] { ("Pack","PACK"),("Cell","CELL"),("Manufacturer","MANUFACTURER"),
+                ("AuthorizationNumber","Giấy UQ số"),("AuthorizationDateRaw","Date"),("ExpiryDateRaw","Expired Date") }) with { SchemaVersion=6 }
+    ];
     private static TradeSourceProfile Choose(TradeSourceProfile basis,string code,string sheet,int row,
        (string Property,string Header)[] layout)
     {

@@ -252,7 +252,7 @@ await action(async () => {
   const selection=splitSource(sourceCode);$('kind').value=selection.kind;selectKind(selection.kind,selection.site);
   [requirements, templates] = await Promise.all([api.request(`${base}/periods`), api.request(`${base}/templates`)]);
   $('period').replaceChildren(...requirements.map(p => new Option(p.periodCode, p.periodId)));
-  // Historical profiles remain readable; show supported site-specific V4 and R1 monthly layouts.
+  // Historical profiles remain readable; show supported site-specific V4 and R1 monthly/snapshot layouts.
   templates = templates.filter(t=>permittedTradeProfile(sourceCode,t.profile));
   templates.sort((a,b)=>Number(b.versionNo)-Number(a.versionNo));
   $('template').replaceChildren(...templates.map(t => new Option(templatePresentation(t).label, t.templateVersionId)));

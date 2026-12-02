@@ -82,6 +82,37 @@ foreach(var p in TradeSourceProfiles.R1OtherV6){
  rows[2][p.Fields.Single(x=>x.Property=="TotalAmount").Column]=new Cell("100.25","n","50.125*2");var cached=Read();Check(cached.Errors==0&&Has(cached,"FORMULA_CACHED_VALUE")&&(decimal?)cached.Rows[0].Line!["TotalAmount"]==100.25m,tag+"cached amount preserved");
  rows[2][p.Fields.Single(x=>x.Property=="TotalAmount").Column]=new Cell(null,"n","50.125*2");Check(Has(Read(),"FORMULA_CACHE_MISSING"),tag+"missing cache blocked");
 }
+foreach(var p in TradeSourceProfiles.R1PinV6){
+ var tag=p.Code+" "; var legacy=TradeSourceProfiles.HeaderOneV4.Single(x=>x.SourceCode==p.SourceCode);
+ var snapshot=new TradeParsePolicy("AS_OF_SNAPSHOT",new(2026,12,1),new(2027,1,1));
+ ParsedTradeFile Read(Action<Dictionary<int,Dictionary<int,Cell>>>? change=null,TradeParsePolicy? policy=null,bool external=false){var rows=Fixture.Rows(p);change?.Invoke(rows);using var stream=Fixture.Write(p,rows,external:external);return parser.Parse(stream,"pin.xlsx",p.SourceCode,policy??snapshot,default,p.Code);}
+ Check(p.Headers.SequenceEqual(new[]{"PACK","CELL","MANUFACTURER","Giấy UQ số","Date","Expired Date"})&&p.Fields.All(f=>f.Kind==TradeFieldKind.Verbatim)&&p.CoverageProperty=="NONE"&&p.IsVerbatim&&legacy.Fields.Length==7&&!p.Fields.Any(f=>f.Property=="SourceUserCreate"),tag+"six headers and legacy retained");
+ Check(TradeSourceProfiles.Get(p.SourceCode,p.Code)==p,tag+"registered profile");
+ var ok=Read(rs=>{rs[2][2]=new Cell("  0000123  ");rs[2][5]=new Cell("01/01/2020");rs[2][6]=new Cell("01/01/2030");});
+ Check(ok.Errors==0&&ok.Rows.Count==2&&ok.Rows.All(x=>x.Line!=null)&&(string?)ok.Rows[0].Line!["Cell"]=="  0000123  "&&(string?)ok.Rows[0].Line!["AuthorizationDateRaw"]=="01/01/2020"&&(string?)ok.Rows[0].Line!["ExpiryDateRaw"]=="01/01/2030",tag+"no date filtering and text unchanged");
+ Check(Read().Rows.Count==2&&Has(Read(),"DUPLICATE_ROW"),tag+"duplicate retained");
+ Check(Has(Read(policy:snapshot with{PeriodMode="SELECTED_MONTH"}),"FILE_LAYOUT_INVALID"),tag+"monthly mode rejected");
+ Check(Has(Read(rs=>rs[1][7]=new Cell("UserCreate")),"UNKNOWN_HEADER"),tag+"extra header blocked");
+ Check(Has(Read(rs=>rs[2][7]=new Cell("UNDECLARED")),"UNMAPPED_CELL"),tag+"extra data blocked");
+ Check(Has(Read(rs=>rs[1].Remove(6)),"HEADER_MISMATCH"),tag+"missing header blocked");
+ Check(Has(Read(rs=>{rs.Remove(2);rs.Remove(3);}),"EMPTY_DATA_BATCH"),tag+"empty cannot erase");
+ Check(Has(Read(policy:snapshot with{MaxRows=1}),"ROW_LIMIT"),tag+"row limit blocked");
+ var ext=Read(external:true);Check(ext.Errors==0&&Has(ext,"EXTERNAL_LINKS_NOT_REFRESHED"),tag+"external links not refreshed");
+ var formula=Read(rs=>{rs[2][5]=new Cell("46029","n","1+1");rs[2][6]=new Cell("#N/A","e");});
+ Check(formula.Errors==0&&Has(formula,"SOURCE_FORMULA_PRESERVED")&&Has(formula,"SOURCE_EXCEL_ERROR_PRESERVED")&&(string?)formula.Rows[0].Line!["ExpiryDateRaw"]=="#N/A",tag+"verbatim formula and error preserved");
+ using(var old=Fixture.Write(legacy,Fixture.Rows(legacy)))Check(parser.Parse(old,"legacy.xlsx",p.SourceCode,snapshot,default,p.Code).Errors>0,tag+"old header rejected by new profile");
+ using(var old=Fixture.Write(legacy,Fixture.Rows(legacy)))Check(parser.Parse(old,"legacy.xlsx",legacy.SourceCode,snapshot,default,legacy.Code).Errors==0,tag+"legacy profile still readable");
+ var json=JsonSerializer.Serialize(new{ingestionMode="SNAPSHOT",logisticsPeriodMode="AS_OF_SNAPSHOT",coverageProperty=p.CoverageProperty,dateTextCentury=2000,requiredProfile=p.Code});
+ Check(TradeSourcePolicy.Resolve(json,snapshot.Start,snapshot.EndExclusive,p)==snapshot,tag+"bound snapshot policy");
+ var unbound=JsonSerializer.Serialize(new{ingestionMode="SNAPSHOT",logisticsPeriodMode="AS_OF_SNAPSHOT",coverageProperty=p.CoverageProperty,dateTextCentury=2000});
+ try{TradeSourcePolicy.Resolve(unbound,snapshot.Start,snapshot.EndExclusive,p);Check(false,tag+"unbound policy");}catch(PoImportFault){Check(true,tag+"unbound policy rejected");}
+ try{TradeSourcePolicy.Resolve(json,snapshot.Start,snapshot.EndExclusive,legacy);Check(false,tag+"wrong binding");}catch(PoImportFault){Check(true,tag+"wrong binding rejected");}
+ var definition=JsonSerializer.Serialize(new{profile=p.Code,schemaVersion=p.SchemaVersion,sheet=p.Sheet,headerRow=p.HeaderRow,headerPolicy="EXACT_NAMES",formulaPolicy=p.FormulaPolicy});
+ string Frozen(string mode)=>JsonSerializer.Serialize(new{sourceCode=p.SourceCode,scopeCode=p.ScopeCode,profile=p.Code,coverageProperty=p.CoverageProperty,dateTextCentury=2000,periodMode=mode,startDate="2026-12-01",endDateExclusive="2027-01-01",maxRows=snapshot.MaxRows,allowCachedAmountFormulas=true,formulaPolicy=p.FormulaPolicy,templateDefinition=JsonSerializer.Deserialize<JsonElement>(definition)});
+ Check(TradeSourcePolicy.Frozen(Frozen("AS_OF_SNAPSHOT"),p)==snapshot,tag+"frozen snapshot policy");
+ try{TradeSourcePolicy.Frozen(Frozen("SELECTED_MONTH"),p);Check(false,tag+"frozen monthly mode");}catch(FormatException){Check(true,tag+"frozen monthly mode rejected");}
+ try{TradeSourceProfiles.Get("PIN_TEST_6000",p.Code);Check(false,tag+"site 6000");}catch(PoImportFault){Check(true,tag+"site 6000 rejected");}
+}
 foreach(var p in TradeSourceProfiles.All){
  var label=p.SourceCode+": ";var f=Parse(p);Check(f.Errors==0&&f.Rows.Count==2&&f.Rows.All(x=>x.Line!=null),label+"two data rows");Check(Has(f,"DUPLICATE_ROW"),label+"duplicate retained");
  var reordered=Parse(p,rs=>{foreach(var row in rs.Values)(row[1],row[2])=(row[2],row[1]);});Check(reordered.Errors==0&&JsonSerializer.Serialize(f.Rows[0].Line)==JsonSerializer.Serialize(reordered.Rows[0].Line),label+"header reordered without changing values");Check(reordered.Rows[0].Cells.Single(x=>x.Ordinal==1).Header==p.Fields[1].Header,label+"raw header follows physical column");

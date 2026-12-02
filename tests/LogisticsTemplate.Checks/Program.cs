@@ -14,7 +14,7 @@ using Microsoft.AspNetCore.Routing;
 
 var count=0;
 void Check(bool yes,string name){if(!yes)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name);count++;}
-foreach(var p in TradeSourceProfiles.All.Concat(TradeSourceProfiles.R1ExportV6).Concat(TradeSourceProfiles.R1OtherV6)) {
+foreach(var p in TradeSourceProfiles.All.Concat(TradeSourceProfiles.R1ExportV6).Concat(TradeSourceProfiles.R1OtherV6).Concat(TradeSourceProfiles.R1PinV6)) {
  var source=new SourceAccess(p.SourceCode,p.ScopeCode,AccessRules.Logistics,[p.SiteCode],true);
  var service=Proxy.Make<ITradeSourceImportService>((m,a)=>m.Name=="TemplatesAsync"
   ? Task.FromResult<IReadOnlyList<PoTemplateDto>>([new("7",960001,p.Code,p.Headers)])

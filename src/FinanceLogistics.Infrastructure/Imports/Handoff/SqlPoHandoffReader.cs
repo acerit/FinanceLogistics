@@ -33,6 +33,12 @@ public static class PoHandoffReadPolicy
         if (f.MatchedBatchId != f.ActiveBatchId || f.BatchStatus != "COMMITTED" || f.Kind != "DATA" ||
             f.IngestionMode != "SNAPSHOT" || !f.HasCommitTimestamp || f.ErrorCount != 0 || f.PersistedErrors != 0)
             throw Conflict("HANDOFF_PO_BATCH_INVALID");
+        ValidateMonthly(f);
+    }
+
+    // Shared monthly profile/policy contract; caller must first validate batch lifecycle and context.
+    internal static void ValidateMonthly(PoHandoffBatchFacts f)
+    {
         try
         {
             using var options = JsonDocument.Parse(f.FrozenOptions);

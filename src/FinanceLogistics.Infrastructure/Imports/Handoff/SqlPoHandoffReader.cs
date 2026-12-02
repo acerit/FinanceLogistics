@@ -110,6 +110,15 @@ public sealed class SqlPoHandoffReader(PoDatabase database)
             m["RequirementId"] as long?,m["ActiveBatchId"] as long?,m["MatchedBatchId"] as long?,m.Text("BatchStatus"),m.Text("Kind"),m.Text("IngestionMode"),
             m.Int("TotalRows"),m.Int("ErrorCount"),m.Int("PersistedErrors"),m["CommittedAtUtc"] is DateTime,m.Text("TemplateStatus"),m.Text("DefinitionJson"),m.Text("ParsingOptionsJson"),m.Text("PolicySnapshotJson"));
         PoHandoffReadPolicy.Validate(f);
+        var rows = await ReadRowsAsync(c,tx,f.ActiveBatchId!.Value,ct);
+        PoHandoffReadPolicy.ValidateRows(f,rows);
+        await tx.CommitAsync(ct);
+        return new(periodId,f.RequirementId!.Value,f.ActiveBatchId!.Value,f.Start,rows);
+    }
+
+    // Shared exact SQL decimal/typed-field mapping; caller owns validation and transaction.
+    internal static async Task<IReadOnlyList<PoUpdateLine>> ReadRowsAsync(SqlConnection c, SqlTransaction tx, long batchId, CancellationToken ct)
+    {
         await using var read=c.Command("""
             SELECT TOP (@limit) SourceLineId,BatchId,RawRowId,SourceCode,SourceCodeText,ReceiptNumber,TransactionDate,PoNumber,
                    CONVERT(varchar(60),ReceiptQuantity) AS ReceiptQuantity,CONVERT(varchar(60),PoUnitPrice) AS PoUnitPrice,
@@ -119,7 +128,7 @@ public sealed class SqlPoHandoffReader(PoDatabase database)
                    CONVERT(varchar(60),InvoiceFunctionalAmount) AS InvoiceFunctionalAmount,CONVERT(varchar(60),InvoiceAmount) AS InvoiceAmount,
                    LineDescription,ProductLine
             FROM src.PoUpdateLine WHERE BatchId=@batch ORDER BY SourceLineId;
-            """,tx,("@limit",PoProfile.MaxRows+1),("@batch",f.ActiveBatchId!.Value));
+            """,tx,("@limit",PoProfile.MaxRows+1),("@batch",batchId));
         var data=await read.RowsAsync(ct);
         DateOnly? Date(Dictionary<string,object?> row,string key) => row[key] is DateTime d ? DateOnly.FromDateTime(d) : null;
         decimal? Number(Dictionary<string,object?> row,string key) => PoHandoffReadPolicy.ExactDecimal(row.Maybe(key));
@@ -131,8 +140,7 @@ public sealed class SqlPoHandoffReader(PoDatabase database)
             PurchaseFunctionalAmount=Number(r,"PurchaseFunctionalAmount"),InvoiceNumber=r.Maybe("InvoiceNumber"),InvoiceFunctionalAmount=Number(r,"InvoiceFunctionalAmount"),
             InvoiceAmount=Number(r,"InvoiceAmount"),LineDescription=r.Maybe("LineDescription"),ProductLine=r.Maybe("ProductLine")
         }).ToList();
-        PoHandoffReadPolicy.ValidateRows(f,rows);
-        await tx.CommitAsync(ct);
-        return new(periodId,f.RequirementId!.Value,f.ActiveBatchId!.Value,f.Start,rows.AsReadOnly());
+        return rows.AsReadOnly();
     }
+
 }

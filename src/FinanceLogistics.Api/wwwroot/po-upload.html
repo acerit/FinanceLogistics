@@ -10,7 +10,7 @@
   <nav><a href="/po.html">Reporting Periods</a><a href="/index.html">Dashboard</a><button id="logout" type="button">Sign Out</button></nav>
 </header>
 <main>
-  <p class="intro">Select a reporting period, upload a file and review the results. The active version changes only after you select <strong>Confirm Import</strong>.</p>
+  <p class="intro">Select a reporting period, upload a file and review the results. The active version changes only after a server-verified Finance review and <strong>Confirm &amp; Release</strong>.</p>
   <div id="message" role="status" aria-live="polite"></div>
   <section class="card" aria-labelledby="periodTitle">
     <h2 id="periodTitle">1. Select Reporting Period</h2>
@@ -40,8 +40,26 @@
     <div class="pager"><button id="rowsPrevious" disabled>Previous</button><span id="rowsPage"></span><button id="rowsNext" disabled>Next</button></div>
     <h3>Errors and Warnings</h3><div id="issuesTable" class="table-wrap"></div>
     <div class="pager"><button id="issuesPrevious" disabled>Previous</button><span id="issuesPage"></span><button id="issuesNext" disabled>Next</button></div>
-    <div class="confirm-box"><label class="check"><input id="warnings" type="checkbox" disabled> I have reviewed and accept the warnings for this submission.</label>
-      <button id="confirm" class="primary" disabled>Confirm Import</button><p id="confirmHint" class="muted">Unconfirmed files are not available for reporting.</p></div>
+    <div class="confirm-box">
+      <h3>Finance Controlled Release</h3><p class="muted">M1 TEST only. Diagnostic line totals are not approved invoice, tax or ERP completeness totals. Logistics download remains disabled.</p>
+      <button id="releaseReview" type="button" disabled>Load Finance Review</button>
+      <div id="releasePanel" hidden>
+        <p id="releaseSummary" aria-live="polite"></p>
+        <h3>Site release impact</h3><div id="releaseImpact" class="table-wrap"></div>
+        <h3>Coverage and identifier-text counts</h3><div id="releaseCoverage" class="table-wrap"></div>
+        <h3>Diagnostic amount controls by PO currency text</h3><div id="releaseTotals" class="table-wrap"></div>
+        <p class="muted">Repeated lines are retained. Amounts are not deduplicated or converted. Functional amount sums are grouped by PO currency text, not by a verified functional currency. Distinct receipt/invoice number texts are not verified document counts. Missing amounts are not treated as zero.</p>
+        <h3>Warning codes</h3><div id="releaseWarnings" class="table-wrap"></div>
+        <label class="check"><input id="reviewPeriod" type="checkbox"> I checked the selected period and compared data completeness with the ERP source.</label>
+        <label class="check"><input id="reviewTotals" type="checkbox"> I checked the displayed diagnostic line controls against the source.</label>
+        <label class="check"><input id="warnings" type="checkbox"> I reviewed and accept the validation warnings.</label>
+        <label class="check"><input id="reviewImpact" type="checkbox"> I understand and authorize the displayed site release impact.</label>
+        <label id="revisionReasonLabel" hidden>Revision reason (required)<input id="revisionReason" type="text" maxlength="1000" autocomplete="off"></label>
+        <button id="confirm" class="primary" type="button" disabled>Confirm &amp; Release</button>
+      </div>
+      <p id="confirmHint" class="muted">Unconfirmed files are not available for reporting.</p>
+      <p id="releaseResult" role="status" aria-live="polite"></p>
+    </div>
   </section>
   <section class="card" aria-labelledby="historyTitle">
     <div class="section-head"><h2 id="historyTitle">4. Submission History</h2><button id="historyRefresh">Refresh History</button></div>

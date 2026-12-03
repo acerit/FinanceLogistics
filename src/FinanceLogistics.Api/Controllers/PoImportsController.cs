@@ -4,6 +4,7 @@ using FinanceLogistics.Api.Repositories;
 using FinanceLogistics.Api.Security;
 using FinanceLogistics.Api.Services;
 using FinanceLogistics.Api.Web;
+using FinanceLogistics.Infrastructure.Imports.Handoff;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -14,8 +15,8 @@ namespace FinanceLogistics.Api.Controllers;
 [Authorize(Policy = "FinanceBusiness")]
 [TypeFilter(typeof(PoImportExceptionFilter))]
 [Route("api/po")]
-public sealed class PoImportsController(IPoImportService imports, ConfirmPoImport confirm,
-    IIdentityStore identityStore) : ControllerBase
+public sealed class PoImportsController(IPoImportService imports, SqlPoControlledRelease release, PoTrustedReviewToken tokens,
+    IIdentityStore identityStore, IConfiguration configuration, TimeProvider clock) : ControllerBase
 {
     [HttpGet("templates")]
     public async Task<IActionResult> Templates(CancellationToken ct)
@@ -54,17 +55,40 @@ public sealed class PoImportsController(IPoImportService imports, ConfirmPoImpor
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         return File(file.Content, "application/octet-stream", file.OriginalName, enableRangeProcessing: false);
     }
-    [HttpPost("batches/{batchId:long}/confirm")]
-    public async Task<IActionResult> Confirm(long batchId, [FromBody] PoConfirmBody body, CancellationToken ct)
+    [HttpGet("batches/{batchId:long}/release-review")]
+    public async Task<IActionResult> ReleaseReview(long batchId, CancellationToken ct)
     {
-        var actor = await RequireAsync("confirm", ct);
-        byte[] expected;
-        try { expected = Convert.FromBase64String(body.ExpectedRequirementRowVersion ?? ""); }
-        catch (FormatException) { throw new PoImportFault(400, "ROWVERSION_REQUIRED", "Mã phiên bản preview không hợp lệ."); }
-        if (expected.Length != 8) throw new PoImportFault(400, "ROWVERSION_REQUIRED", "Cần mã phiên bản lấy từ preview.");
-        var result = await confirm.ExecuteAsync(new(batchId, actor, expected, body.AcceptWarnings, Correlation()), ct);
-        return Ok(new { batchId = result.BatchId.ToString(CultureInfo.InvariantCulture),
-            requirementId = result.RequirementId.ToString(CultureInfo.InvariantCulture), result.AlreadyCurrent });
+        var actor=await RequireAsync("confirm",ct);
+        RequireEnabled();
+        var session=Session();
+        var snapshot=await release.PreviewAsync(batchId,actor,ct);
+        var issued=tokens.Issue(actor,session,batchId,SqlPoControlledRelease.Digest(snapshot));
+        var r=snapshot.Review;
+        object Site(PoSiteReleaseImpact x)=>new {x.SiteCode, currentReleaseId=x.CurrentReleaseId?.ToString(CultureInfo.InvariantCulture),
+            x.CurrentRows,x.ProposedRows,x.MatchedRows,x.RemovedRows,x.AddedRows,x.RequiresRelease,
+            currentVersion=snapshot.Versions.Single(v=>v.SiteCode==x.SiteCode).CurrentVersion,
+            proposedVersion=snapshot.Versions.Single(v=>v.SiteCode==x.SiteCode).ProposedVersion};
+        return Ok(new {batchId=batchId.ToString(CultureInfo.InvariantCulture), requirementId=r.RequirementId.ToString(CultureInfo.InvariantCulture),
+            period=r.Start.ToString("yyyy-MM",CultureInfo.InvariantCulture), r.FirstRelease,r.RequiresReason,r.WarningCount,
+            impact=new[]{Site(r.Site1000),Site(r.Site6000)}, controls=snapshot.Sites, warnings=snapshot.Warnings,
+            method=snapshot.Method, diagnosticOnly=true, reviewToken=issued.Token,expiresAtUtc=issued.Ticket.ExpiresAtUtc});
+    }
+    [HttpPost("batches/{batchId:long}/confirm")]
+    public async Task<IActionResult> Confirm(long batchId, [FromBody] PoReleaseConfirmBody body, CancellationToken ct)
+    {
+        var actor=await RequireAsync("confirm",ct);
+        RequireEnabled();
+        var ticket=tokens.Read(body.ReviewToken,actor,Session(),batchId);
+        var result=await release.ConfirmAsync(batchId,actor,ticket.Digest,ticket.ExpiresAtUtc,clock,
+            new(body.PeriodAndCompleteness,body.ControlTotals,body.WarningsAndRelease,body.RevisionReason),body.AcceptWarnings,Correlation(),ct);
+        return Ok(result);
+    }
+    private Guid Session()=>Guid.TryParse(User.FindFirst("session_id")?.Value,out var session)&&session!=Guid.Empty?session:
+        throw new IdentityFault(401,"SESSION_EXPIRED","Sign in again before reviewing a release.");
+    private void RequireEnabled()
+    {
+        if(!configuration.GetValue<bool>("PoRelease:Enabled"))
+            throw new PoImportFault(409,"PO_RELEASE_DISABLED","Controlled Finance release is disabled.");
     }
     [HttpPost("batches/{batchId:long}/retry-validation")]
     public async Task<IActionResult> Retry(long batchId, CancellationToken ct)
@@ -76,11 +100,11 @@ public sealed class PoImportsController(IPoImportService imports, ConfirmPoImpor
     private Guid Correlation() => Guid.TryParse(HttpContext.TraceIdentifier, out var parsed) ? parsed : Guid.NewGuid();
     private async Task<long> RequireAsync(string operation, CancellationToken ct)
     {
-        Response.Headers.CacheControl = "no-store";
+        Response.Headers.CacheControl = "private, no-store";
+        var user = CurrentUser.Get(HttpContext);
         var source = (await identityStore.SourcesAsync(ct)).SingleOrDefault(x =>
             x.SourceCode == "PO_UPDATED" && x.ScopeCode == "FINANCE_SHARED");
-        var user = CurrentUser.Get(HttpContext);
-        if (source is null || !AccessRules.CanAccessSource(user, source, operation))
+        if (source is null || source.OwnerRole != AccessRules.Finance || !user.Roles.Contains(AccessRules.Finance) || !AccessRules.CanAccessSource(user, source, operation))
             throw new IdentityFault(403, "SOURCE_FORBIDDEN", "Bạn không có quyền thực hiện thao tác với PO_UPDATED.");
         return long.Parse(user.UserId, CultureInfo.InvariantCulture);
     }
@@ -92,7 +116,10 @@ public sealed class PoUploadForm
     public long TemplateVersionId { get; set; }
     public Guid ClientUploadId { get; set; }
 }
+// Shared legacy contract for non-PO import controllers; not accepted by controlled PO confirm.
 public sealed record PoConfirmBody(string? ExpectedRequirementRowVersion, bool AcceptWarnings);
+public sealed record PoReleaseConfirmBody(string? ReviewToken, bool PeriodAndCompleteness, bool ControlTotals,
+    bool WarningsAndRelease, bool AcceptWarnings, string? RevisionReason);
 
 public sealed class PoImportExceptionFilter : IExceptionFilter
 {

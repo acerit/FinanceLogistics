@@ -53,6 +53,8 @@ builder.Services.AddDataProtection().SetApplicationName("FinanceLogistics.Identi
 
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
+builder.Services.AddSingleton<PoTrustedReviewToken>();
+builder.Services.AddScoped<FinanceLogistics.Infrastructure.Imports.Handoff.SqlPoControlledRelease>();
 builder.Services.AddDbContext<IdentityDbContext>(o => o.UseSqlServer(connection));
 builder.Services.AddPoPeriodQueries(connection);
 builder.Services.AddPoImports(connection,

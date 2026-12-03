@@ -17,10 +17,11 @@ namespace FinanceLogistics.Api.Controllers;
 public sealed class PoHandoffController(IIdentityStore identityStore, PoDatabase database,
     IConfiguration configuration, ILogger<PoHandoffController> logger) : ControllerBase
 {
+    private const bool ReleaseBindingImplemented = false;
     [HttpGet]
     public Task<FileContentResult> Download(string sourceCode, int periodId, CancellationToken ct) =>
         PoHandoffDownload.ExecuteAsync(HttpContext, identityStore, sourceCode, periodId,
-            configuration.GetValue<bool>("PoHandoff:DownloadEnabled"),
+            configuration.GetValue<bool>("PoHandoff:DownloadEnabled") && ReleaseBindingImplemented, // fail closed until release-bound download exists.
             new SqlPoHandoffReader(database).ReadAsync, logger, ct);
 }
 

@@ -23,21 +23,27 @@ public sealed partial class SqlNkJobProcessor(PoDatabase database, LocalPoFileSt
         try
         {
             await using var c = await database.OpenAsync(work.Token);
-            // A reclaimed job may find VALIDATING. No worker changes READY/COMMITTED data.
-            await using (var update = c.Command("""
-                UPDATE ingest.ImportBatch SET Status='VALIDATING'
-                WHERE BatchId=@batch AND Status IN('RECEIVED','VALIDATING')
-                  AND EXISTS(SELECT 1 FROM ops.ProcessingJob WHERE JobId=@job AND Status='RUNNING'
-                    AND LeaseOwner=@owner AND AttemptCount=@attempt AND LeaseUntilUtc>SYSUTCDATETIME());
-                """, null, ("@batch", lease.BatchId), ("@job", lease.JobId), ("@owner", lease.Owner), ("@attempt", lease.Attempt)))
-                if (await update.ExecuteNonQueryAsync(work.Token) != 1) throw new InvalidOperationException("Job state/lease changed.");
-            await using var identify=c.Command("SELECT SourceCode FROM ingest.ImportBatch WHERE BatchId=@batch;",null,("@batch",lease.BatchId));
-            var source=Convert.ToString(await identify.ExecuteScalarAsync(work.Token))??"";
+            await NkControlledBinding.SetupAsync(c,work.Token);
+            // Identify first without retaining locks. The transition follows period -> job -> batch.
+            await using var identify=c.Command("SELECT b.SourceCode,r.PeriodId FROM ingest.ImportBatch b JOIN ingest.SubmissionRequirement r ON r.RequirementId=b.RequirementId WHERE b.BatchId=@batch;",null,("@batch",lease.BatchId));
+            var initial=(await identify.RowsAsync(work.Token)).Single();
+            var source=initial.Text("SourceCode");
+            await using(var tx=(SqlTransaction)await c.BeginTransactionAsync(System.Data.IsolationLevel.Serializable,work.Token))
+            {
+                await NkControlledBinding.LockPeriodAsync(c,tx,initial.Int("PeriodId"),work.Token);
+                await using(var guard=c.Command("SELECT JobId FROM ops.ProcessingJob WITH(UPDLOCK,HOLDLOCK) WHERE JobId=@job AND JobType='NK_VALIDATE' AND IdempotencyKey=CONCAT('nk-validate:',@batch) AND Status='RUNNING' AND LeaseOwner=@owner AND AttemptCount=@attempt AND LeaseUntilUtc>SYSUTCDATETIME();",tx,("@job",lease.JobId),("@batch",lease.BatchId),("@owner",lease.Owner),("@attempt",lease.Attempt)))
+                    if(await guard.ExecuteScalarAsync(work.Token) is null)throw new InvalidOperationException("Job lease changed.");
+                await using var update=c.Command("UPDATE b SET Status='VALIDATING' FROM ingest.ImportBatch b JOIN ingest.SubmissionRequirement r ON r.RequirementId=b.RequirementId WHERE b.BatchId=@batch AND b.SourceCode=@source AND b.Status IN('RECEIVED','VALIDATING') AND r.PeriodId=@period;",tx,("@batch",lease.BatchId),("@source",source),("@period",initial.Int("PeriodId")));
+                if(await update.ExecuteNonQueryAsync(work.Token)!=1)throw new InvalidOperationException("Job state changed.");
+                await tx.CommitAsync(work.Token);
+            }
             var batch=await factory.For(source).BatchAsync(c,lease.BatchId,work.Token);
             var profile=NkSourcePolicy.ProfileFromFrozen(source,batch.Text("ParsingOptionsJson"));
             var policy=NkSourcePolicy.Frozen(batch.Text("ParsingOptionsJson"),profile);
             await using var stream = await files.OpenReadAsync(batch.Text("StorageKey"), work.Token);
-            var hash = await SHA256.HashDataAsync(stream, work.Token);
+            var bytes = await NkControlledBinding.ReadBytesAsync(stream,work.Token);
+            var hash = SHA256.HashData(bytes);
+            NkVerifiedRelease? verified=null;
             ParsedNkFile parsed;
             if (!CryptographicOperations.FixedTimeEquals(hash, batch.Bytes("Sha256")))
             {
@@ -46,11 +52,13 @@ public sealed partial class SqlNkJobProcessor(PoDatabase database, LocalPoFileSt
             }
             else
             {
-                stream.Position = 0;
-                parsed = await Task.Run(() => parser.Parse(stream, batch.Text("OriginalName"), source, policy, work.Token, profile.Code), work.Token);
+                using var workbook=new MemoryStream(bytes,false);
+                parsed = await Task.Run(() => parser.Parse(workbook, batch.Text("OriginalName"), source, policy, work.Token, profile.Code), work.Token);
+                try {verified=NkControlledBinding.ReadFrozen(batch.Text("ParsingOptionsJson"),bytes,batch.Bytes("Sha256"));}
+                catch(PoImportFault e){parsed.Issues.Add(new("ERROR",e.Code,null,e.Message));}
             }
             work.Token.ThrowIfCancellationRequested();
-            await SaveResultAsync(lease, profile, parsed, work.Token);
+            await SaveResultAsync(lease, profile, parsed, verified, batch.Int("PeriodId"),batch.Text("ParsingOptionsJson"), work.Token);
             logger.LogInformation("NK job {JobId}, batch {BatchId}: {Status}, rows {Rows}, errors {Errors}, warnings {Warnings}",
                 lease.JobId, lease.BatchId, parsed.Errors == 0 ? "READY" : "INVALID", parsed.DataRows, parsed.Errors, parsed.Warnings);
         }
@@ -80,6 +88,7 @@ public sealed partial class SqlNkJobProcessor(PoDatabase database, LocalPoFileSt
     private async Task<NkJobLease?> ClaimAsync(CancellationToken ct)
     {
         await using var c = await database.OpenAsync(ct);
+        await NkControlledBinding.SetupAsync(c,ct);
         var owner = Guid.NewGuid().ToString("N");
         await using var cmd = c.Command("""
             UPDATE ops.ProcessingJob SET Status='FAILED',LastErrorCode='LEASE_RETRIES_EXHAUSTED',

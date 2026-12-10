@@ -60,7 +60,7 @@ public sealed partial class SqlPoImportService(PoDatabase database, LocalPoFileS
             throw new PoImportFault(400, "INVALID_FILE_NAME", "Tên file không hợp lệ hoặc dài hơn 260 ký tự.");
         var extension = Path.GetExtension(originalName).ToLowerInvariant();
         var media = extension switch { ".csv" => "text/csv", ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            ".xls" => "application/vnd.ms-excel", _ => throw new PoImportFault(400, "FILE_TYPE_UNSUPPORTED", "Chỉ nhận CSV/XLSX/XLS.") };
+            ".xls" => "application/vnd.ms-excel", ".xlsm" => "application/vnd.ms-excel.sheet.macroEnabled.12", _ => throw new PoImportFault(400, "FILE_TYPE_UNSUPPORTED", "Chỉ nhận CSV/XLSX/XLS.") };
         await using var c = await database.OpenAsync(ct);
         await PoSql.RequireFinanceAsync(c, null, command.ActorId, ct);
         var initial = await RequirementAsync(c, command.RequirementId, ct);
@@ -106,7 +106,7 @@ public sealed partial class SqlPoImportService(PoDatabase database, LocalPoFileS
                 throw new PoImportFault(409, "TEMPLATE_NOT_APPROVED", "Mẫu chưa được duyệt hoặc đã ngừng dùng.");
             limits = PoProfile.Limits(req.Text("PolicySnapshotJson"));
             if (stored.SizeBytes > limits.Bytes) throw new PoImportFault(413, "FILE_TOO_LARGE", "Dung lượng vượt chính sách kỳ.");
-            if (PoProfile.IsFinance(profile) && extension != ".xlsx")
+            if ((profile == PoProfile.FinanceCode && extension != ".xlsx") || (profile == PoProfile.Code && extension == ".xlsm"))
                 throw new PoImportFault(400, "PROFILE_REQUIRES_XLSX", "Mẫu PO Finance cần file .xlsx nguyên bản.");
             var periodMode = PoProfile.PeriodMode(profile, req.Text("PolicySnapshotJson"));
             if (profile == PoProfile.FinanceProductLineCode && (req.Date("StartDate").Day != 1 || req.Date("EndDateExclusive") != req.Date("StartDate").AddMonths(1)))

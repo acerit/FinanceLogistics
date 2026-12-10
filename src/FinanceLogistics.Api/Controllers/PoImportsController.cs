@@ -22,6 +22,14 @@ public sealed class PoImportsController(IPoImportService imports, SqlPoControlle
     public async Task<IActionResult> Templates(CancellationToken ct)
     { await RequireAsync("read", ct); return Ok(await imports.TemplatesAsync(ct)); }
 
+    [HttpGet("templates/{templateVersionId:long}/file")]
+    public async Task<IActionResult> TemplateFile(long templateVersionId,CancellationToken ct)
+    {
+        await RequireAsync("read",ct);
+        var t=(await imports.TemplatesAsync(ct)).SingleOrDefault(x=>x.TemplateVersionId==templateVersionId.ToString(CultureInfo.InvariantCulture) && x.VersionNo==990001 && x.Profile==FinanceLogistics.Infrastructure.Imports.PoProfile.FinanceProductLineCode)
+            ?? throw new PoImportFault(404,"TEMPLATE_NOT_FOUND","Current PO template not found.");
+        return File(FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build("PO update",FinanceLogistics.Infrastructure.Imports.PoProfile.HeadersFor(t.Profile).Select((h,i)=>(i+1,h))),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","PO_Updated.xlsx");
+    }
     [HttpPost("requirements/{requirementId:long}/uploads")]
     [RequestSizeLimit(11 * 1024 * 1024)]
     [RequestFormLimits(MultipartBodyLengthLimit = 11 * 1024 * 1024)]
@@ -46,6 +54,18 @@ public sealed class PoImportsController(IPoImportService imports, SqlPoControlle
     [HttpGet("batches/{batchId:long}/issues")]
     public async Task<IActionResult> Issues(long batchId, [FromQuery] int page = 1, CancellationToken ct = default)
     { await RequireAsync("read", ct); return Ok(await imports.IssuesAsync(batchId, page, ct)); }
+    [HttpGet("batches/{batchId:long}/review-workbook")]
+    public async Task<IActionResult> ReviewWorkbook(long batchId,CancellationToken ct)
+    {
+        await RequireAsync("read",ct);
+        var bytes=await FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.CreateAsync(
+            ()=>imports.GetBatchAsync(batchId,ct),()=>imports.OpenOriginalAsync(batchId,ct),
+            page=>imports.IssuesAsync(batchId,page,ct),page=>imports.RowsAsync(batchId,page,ct),
+            row=>new FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.ReviewRow(row.RecordNumber,row.SheetName,row.RawCells),true,ct);
+        Response.Headers.CacheControl="private, no-store";
+        Response.Headers["X-Content-Type-Options"]="nosniff";
+        return File(bytes,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",$"review_{batchId}.xlsx");
+    }
     [HttpGet("batches/{batchId:long}/original")]
     public async Task<IActionResult> Original(long batchId, CancellationToken ct)
     {

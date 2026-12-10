@@ -7,21 +7,46 @@ namespace FinanceLogistics.Infrastructure.LogisticsNk;
 
 public sealed partial class SqlNkJobProcessor
 {
-    private async Task SaveResultAsync(NkJobLease lease, NkSourceProfile profile, ParsedNkFile parsed, CancellationToken ct)
+    private async Task SaveResultAsync(NkJobLease lease, NkSourceProfile profile, ParsedNkFile parsed, NkVerifiedRelease? verified,int periodId,string frozenOptions,CancellationToken ct)
     {
         await using var c = await database.OpenAsync(ct);
-        await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
+        await NkControlledBinding.SetupAsync(c,ct);
+        await using var tx = (SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.Serializable,ct);
+        await SaveWithinAsync(c,tx,lease,profile,parsed,verified,periodId,frozenOptions,ct);
+        await tx.CommitAsync(ct);
+    }
+    // Caller owns the whole transaction; used by the worker and rollback-only integration tests.
+    internal static async Task SaveWithinAsync(SqlConnection c,SqlTransaction tx,NkJobLease lease,NkSourceProfile profile,ParsedNkFile parsed,NkVerifiedRelease? verified,int periodId,string frozenOptions,CancellationToken ct)
+    {
+        // Period before release/requirement reads and job/batch writes, never job -> period.
+        await NkControlledBinding.LockPeriodAsync(c,tx,periodId,ct);
+        if(parsed.Errors==0)
+        {
+            try
+            {
+                if(verified is null||!profile.IsR1Layout)throw new PoImportFault(409,"NK_HANDOFF_REQUIRED","Download the current Finance release workbook.");
+                var expected=await NkControlledBinding.RequireCurrentAsync(c,tx,verified.Identity,periodId,profile,ct);
+                NkControlledBinding.RequireParsed(expected,profile,parsed,ct);
+            }
+            catch(PoImportFault e){parsed.Issues.Add(new("ERROR",e.Code,null,e.Message));}
+        }
         // Fence stale workers: both lease owner and attempt must still match while holding the job lock.
         await using (var guard = c.Command("""
             UPDATE ops.ProcessingJob WITH(UPDLOCK,HOLDLOCK) SET LeaseUntilUtc=DATEADD(minute,5,SYSUTCDATETIME())
-            WHERE JobId=@job AND Status='RUNNING' AND LeaseOwner=@owner AND AttemptCount=@attempt
+            WHERE JobId=@job AND JobType='NK_VALIDATE' AND IdempotencyKey=CONCAT('nk-validate:',@batch) AND Status='RUNNING' AND LeaseOwner=@owner AND AttemptCount=@attempt
               AND LeaseUntilUtc>SYSUTCDATETIME();
-            """, tx, ("@job", lease.JobId), ("@owner", lease.Owner), ("@attempt", lease.Attempt)))
+            """, tx, ("@job", lease.JobId), ("@batch",lease.BatchId), ("@owner", lease.Owner), ("@attempt", lease.Attempt)))
             if (await guard.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("Lease lost before commit.");
-        await using (var batch = c.Command("SELECT Status FROM ingest.ImportBatch WITH(UPDLOCK,HOLDLOCK) WHERE BatchId=@batch;",
-            tx, ("@batch", lease.BatchId)))
-            if (Convert.ToString(await batch.ExecuteScalarAsync(ct)) != "VALIDATING")
-                throw new InvalidOperationException("Batch no longer allows validation writes.");
+        await using var batch=c.Command("""
+            SELECT b.Status,b.ParsingOptionsJson,b.RequirementId,b.SourceCode,b.Kind,b.IngestionMode,r.PeriodId,r.ScopeCode,f.Sha256
+            FROM ingest.ImportBatch b WITH(UPDLOCK,HOLDLOCK) JOIN ingest.SubmissionRequirement r ON r.RequirementId=b.RequirementId
+            JOIN ingest.StoredFile f ON f.FileId=b.FileId WHERE b.BatchId=@batch;
+            """,tx,("@batch",lease.BatchId));
+        var state=(await batch.RowsAsync(ct)).Single();
+        if(state.Text("Status")!="VALIDATING"||state.Text("Kind")!="DATA"||state.Text("IngestionMode")!="SNAPSHOT"||state.Text("SourceCode")!=profile.SourceCode||state.Text("ScopeCode")!=profile.ScopeCode||state.Int("PeriodId")!=periodId||state.Text("ParsingOptionsJson")!=frozenOptions||
+            (verified is not null&&verified.FileSha256!=Convert.ToHexString(state.Bytes("Sha256"))))throw new InvalidOperationException("Batch validation context changed.");
+        await using(var existing=c.Command("SELECT COUNT(*) FROM ingest.LogisticsHandoffBinding WHERE LogisticsBatchId=@batch;",tx,("@batch",lease.BatchId)))
+            if(Convert.ToInt32(await existing.ExecuteScalarAsync(ct))!=0)throw new InvalidOperationException("Existing immutable binding cannot be replaced.");
         await using (var clear = c.Command($"""
             DELETE {profile.SqlTable} WHERE BatchId=@batch;
             DELETE ingest.ImportIssue WHERE BatchId=@batch;
@@ -50,6 +75,13 @@ public sealed partial class SqlNkJobProcessor
         }
         await BulkAsync(c,tx,profile.SqlTable,lines,ct);
 
+        // Verify the actual persisted typed values, not merely the parser output.
+        // A content mismatch remains INVALID with an error; SQL failures abort the whole transaction.
+        if(parsed.Errors==0&&parsed.DataRows>0&&verified is not null)
+        {
+            try {await NkControlledBinding.InsertAsync(c,tx,lease.BatchId,state.Long("RequirementId"),profile,verified.Identity,ct);}
+            catch(PoImportFault e)when(e.Code=="NK_HANDOFF_PERSISTED_MISMATCH"){parsed.Issues.Add(new("ERROR",e.Code,null,e.Message));}
+        }
         using var issues = new DataTable();
         issues.Columns.Add("BatchId", typeof(long)); issues.Columns.Add("RawRowId", typeof(long));
         issues.Columns.Add("Severity", typeof(string)); issues.Columns.Add("IssueCode", typeof(string));
@@ -63,15 +95,16 @@ public sealed partial class SqlNkJobProcessor
         await BulkAsync(c, tx, "ingest.ImportIssue", issues, ct);
         var status = parsed.Errors == 0 && parsed.DataRows > 0 ? "READY" : "INVALID";
         await using var finish = c.Command("""
-            UPDATE ingest.ImportBatch SET Status=@status,TotalRows=@rows,ErrorCount=@errors,WarningCount=@warnings WHERE BatchId=@batch;
+            UPDATE ingest.ImportBatch SET Status=@status,TotalRows=@rows,ErrorCount=@errors,WarningCount=@warnings WHERE BatchId=@batch AND Status='VALIDATING';
+            IF @@ROWCOUNT<>1 THROW 51410,'NK batch changed.',1;
             UPDATE ops.ProcessingJob SET Status='SUCCEEDED',CompletedAtUtc=SYSUTCDATETIME(),
-                LeaseOwner=NULL,LeaseUntilUtc=NULL,LastErrorCode=NULL WHERE JobId=@job;
+                LeaseOwner=NULL,LeaseUntilUtc=NULL,LastErrorCode=NULL WHERE JobId=@job AND Status='RUNNING' AND LeaseOwner=@owner AND AttemptCount=@attempt AND LeaseUntilUtc>SYSUTCDATETIME();
+            IF @@ROWCOUNT<>1 THROW 51411,'NK lease lost.',1;
             """, tx, ("@status", status), ("@rows", parsed.DataRows), ("@errors", parsed.Errors),
-            ("@warnings", parsed.Warnings), ("@batch", lease.BatchId), ("@job", lease.JobId));
+            ("@warnings", parsed.Warnings), ("@batch", lease.BatchId), ("@job", lease.JobId),("@owner",lease.Owner),("@attempt",lease.Attempt));
         await finish.ExecuteNonQueryAsync(ct);
         await PoSql.AuditAsync(c, tx, null, "NK_VALIDATED", lease.BatchId, Guid.NewGuid(), null,
-            new { status, totalRows = parsed.DataRows, errorCount = parsed.Errors, warningCount = parsed.Warnings, jobId = PoProfile.Id(lease.JobId) }, ct);
-        await tx.CommitAsync(ct);
+            new { status, totalRows = parsed.DataRows, errorCount = parsed.Errors, warningCount = parsed.Warnings, jobId = PoProfile.Id(lease.JobId), releaseId = status=="READY"?PoProfile.Id(verified!.Identity.ReleaseId):null }, ct);
     }
     private static async Task BulkAsync(SqlConnection c, SqlTransaction tx, string table, DataTable data, CancellationToken ct)
     {

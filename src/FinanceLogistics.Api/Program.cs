@@ -60,6 +60,7 @@ builder.Services.AddPoPeriodQueries(connection);
 builder.Services.AddPoImports(connection,
     builder.Configuration["PoImport:StorageRoot"]
     ?? throw new InvalidOperationException("Configure PoImport:StorageRoot before starting the API."));
+builder.Services.AddSingleton<INkWorkbookVerifier,NkApiWorkbookVerifier>();
 builder.Services.AddNkSourceImports();
 builder.Services.AddFinanceSourceImports();
 builder.Services.AddScoped<IIdentityStore, IdentityStore>();

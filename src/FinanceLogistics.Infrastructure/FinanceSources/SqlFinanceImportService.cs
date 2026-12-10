@@ -66,8 +66,7 @@ public sealed partial class SqlFinanceImportService(PoDatabase database, LocalPo
         if (string.IsNullOrWhiteSpace(originalName) || originalName.Length > 260 || originalName.Any(char.IsControl))
             throw new PoImportFault(400, "INVALID_FILE_NAME", "Tên file không hợp lệ hoặc dài hơn 260 ký tự.");
         var extension = Path.GetExtension(originalName).ToLowerInvariant();
-        if (extension != ".xlsx") throw new PoImportFault(400,"PROFILE_REQUIRES_XLSX","Các mẫu Finance hiện tại chỉ nhận XLSX nguyên bản đã kiểm tra.");
-        var media="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        var media=FinanceWorkbookFormats.MediaType(extension);
         await using var c = await database.OpenAsync(ct);
         await FinanceSourceSql.RequireFinanceAsync(c, null, command.ActorId, definition.SourceCode, ct);
         var initial = await RequirementAsync(c, command.RequirementId, ct);
@@ -116,6 +115,7 @@ public sealed partial class SqlFinanceImportService(PoDatabase database, LocalPo
             var policy = FinanceSourcePolicy.Resolve(req.Text("PolicySnapshotJson"), DateOnly.FromDateTime(req.Date("StartDate")), DateOnly.FromDateTime(req.Date("EndDateExclusive")));
             var selectedProfile = FinanceSourceProfiles.Get(definition.SourceCode,profile);
             FinanceSourcePolicy.RequireMonthlyProfile(req.Text("PolicySnapshotJson"),selectedProfile,policy);
+            if(extension!=".xlsx" && (!FinanceWorkbookFormats.IsCurrent(selectedProfile) || !FinanceSourcePolicy.IsExactMonth(policy)))throw new PoImportFault(409,"MONTHLY_PROFILE_REQUIRED","New formats require an exact R1 month.");
             var options = PoProfile.Serialize(new { profile, sourceCode=definition.SourceCode, periodMode=policy.PeriodMode, maxRows=limits.Rows,
                 startDate=policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 endDateExclusive=policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),

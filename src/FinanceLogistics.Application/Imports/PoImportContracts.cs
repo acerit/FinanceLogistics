@@ -10,7 +10,8 @@ public sealed record PoBatchDto(string BatchId, string RequirementId, int Versio
     bool IsCurrent, string? ActiveBatchId, string RequirementRowVersion, string PeriodStatus,
     string? JobStatus, string? JobErrorCode, int JobAttempts, string[] Headers, string Profile, string PeriodMode, string? CoverageStart, string? CoverageEnd);
 public sealed record PoHistoryDto(string BatchId, int VersionNo, string Status, string OriginalName,
-    string UploadedAtUtc, bool IsCurrent, int TotalRows, int ErrorCount, int WarningCount);
+    string UploadedAtUtc, bool IsCurrent, int TotalRows, int ErrorCount, int WarningCount,
+    string? UploadedBy = null);
 public sealed record PoCellDto(int Ordinal, string Header, string? Text, string CellType,
     string? CellReference = null, string? Formula = null, string? CachedValue = null,
     string? FormulaOrigin = null, string? FormulaKind = null, string? SharedFormulaId = null);
@@ -19,7 +20,7 @@ public sealed record PoPreviewRowDto(int RecordNumber, string SheetName,
 public sealed record PoIssueDto(string Severity, string IssueCode, string? ColumnName,
     string Message, int? RecordNumber, string? SheetName);
 public sealed record PoPage<T>(int Page, int PageSize, int Total, IReadOnlyList<T> Items);
-public sealed record PoOriginal(Stream Content, string OriginalName, string MediaType);
+public sealed record PoOriginal(Stream Content, string OriginalName, string MediaType, byte[]? Sha256 = null);
 
 public interface IPoImportService
 {

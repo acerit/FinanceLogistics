@@ -101,6 +101,18 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
     [HttpGet("batches/{batchId:long}/issues/summary")]
     public async Task<IActionResult> IssueSummary(long batchId,CancellationToken ct)
     {await RequireAsync("read",ct);return Ok(await Imports.IssueSummaryAsync(batchId,ct));}
+    [HttpGet("batches/{batchId:long}/review-workbook")]
+    public async Task<IActionResult> ReviewWorkbook(long batchId,CancellationToken ct)
+    {
+        await RequireAsync("read",ct);
+        var bytes=await FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.CreateAsync(
+            ()=>Imports.GetBatchAsync(batchId,ct),()=>Imports.OpenOriginalAsync(batchId,ct),
+            page=>Imports.IssuesAsync(batchId,page,ct),page=>Imports.RowsAsync(batchId,page,ct),
+            row=>new FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.ReviewRow(row.RecordNumber,row.SheetName,row.RawCells),false,ct);
+        Response.Headers.CacheControl="private, no-store";
+        Response.Headers["X-Content-Type-Options"]="nosniff";
+        return File(bytes,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",$"review_{batchId}.xlsx");
+    }
     [HttpGet("batches/{batchId:long}/original")]
     public async Task<IActionResult> Original(long batchId, CancellationToken ct)
     {

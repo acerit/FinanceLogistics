@@ -7,7 +7,7 @@ export function safeReturnPath(candidate, origin) {
   try {
     const url = new URL(candidate, origin);
     // Identity slice has one destination. Extend this explicit set when real screens are added.
-    const allowedPaths = new Set(['/', '/index.html']);
+    const allowedPaths = new Set(['/', '/index.html', '/portal-preview/']);
     if (url.origin !== new URL(origin).origin || url.username || url.password || !allowedPaths.has(url.pathname))
       return '/index.html';
     return url.pathname; // Do not forward arbitrary query parameters or fragments.

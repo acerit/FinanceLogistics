@@ -15,7 +15,7 @@ namespace FinanceLogistics.Api.Controllers;
 [Authorize]
 [TypeFilter(typeof(PoImportExceptionFilter))]
 [Route("api/logistics/nk/{sourceCode}")]
-public sealed class NkImportsController(INkImportFactory factory,IIdentityStore identityStore):ControllerBase
+public sealed class NkImportsController(INkImportFactory factory,IIdentityStore identityStore,IConfiguration configuration):ControllerBase
 {
     private string SourceCode=>Convert.ToString(RouteData.Values["sourceCode"],CultureInfo.InvariantCulture)??"";
     private string ScopeCode=>SourceCode switch { "NK_1000"=>"SITE_1000", "NK_6000"=>"SITE_6000", _=>throw new PoImportFault(404,"NK_SOURCE_NOT_FOUND","Không có nguồn nhập khẩu này.") };
@@ -31,6 +31,11 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
         return Ok(sources.Select(x=>new {x.SourceCode,x.ScopeCode,x.Sites}));
     }
     private INkSourceImportService Imports=>factory.For(SourceCode);
+    private void RequireHandoffEnabled()
+    {
+        if(!configuration.GetValue<bool>("PoHandoff:DownloadEnabled") || !configuration.GetValue<bool>("NkHandoff:WritesEnabled"))
+            throw new PoImportFault(409,"NK_HANDOFF_LOCKED","Controlled Logistics writes are not enabled.");
+    }
     [HttpGet("periods")]
     public async Task<IActionResult> Periods(CancellationToken ct)
     {await RequireAsync("read",ct);return Ok(await Imports.PeriodsAsync(ct));}
@@ -65,6 +70,7 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
     public async Task<IActionResult> Upload(long requirementId, [FromForm] PoUploadForm form, CancellationToken ct)
     {
         var actor = await RequireAsync("upload", ct);
+        RequireHandoffEnabled();
         if (form.File is null) throw new PoImportFault(400, "FILE_REQUIRED", "Chưa chọn file.");
         // New uploads use an explicit, approved site-specific input contract.
         // Previous profiles stay available for historical preview/original download.
@@ -94,6 +100,18 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
     [HttpGet("batches/{batchId:long}/issues/summary")]
     public async Task<IActionResult> IssueSummary(long batchId,CancellationToken ct)
     {await RequireAsync("read",ct);return Ok(await Imports.IssueSummaryAsync(batchId,ct));}
+    [HttpGet("batches/{batchId:long}/review-workbook")]
+    public async Task<IActionResult> ReviewWorkbook(long batchId,CancellationToken ct)
+    {
+        await RequireAsync("read",ct);
+        var bytes=await FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.CreateAsync(
+            ()=>Imports.GetBatchAsync(batchId,ct),()=>Imports.OpenOriginalAsync(batchId,ct),
+            page=>Imports.IssuesAsync(batchId,page,ct),page=>Imports.RowsAsync(batchId,page,ct),
+            row=>new FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.ReviewRow(row.RecordNumber,row.SheetName,row.RawCells),false,ct);
+        Response.Headers.CacheControl="private, no-store";
+        Response.Headers["X-Content-Type-Options"]="nosniff";
+        return File(bytes,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",$"review_{batchId}.xlsx");
+    }
     [HttpGet("batches/{batchId:long}/original")]
     public async Task<IActionResult> Original(long batchId, CancellationToken ct)
     {
@@ -107,6 +125,7 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
     public async Task<IActionResult> Confirm(long batchId, [FromBody] PoConfirmBody body, CancellationToken ct)
     {
         var actor = await RequireAsync("confirm", ct);
+        RequireHandoffEnabled();
         byte[] expected;
         try { expected = Convert.FromBase64String(body.ExpectedRequirementRowVersion ?? ""); }
         catch (FormatException) { throw new PoImportFault(400, "ROWVERSION_REQUIRED", "Mã phiên bản preview không hợp lệ."); }
@@ -119,6 +138,7 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
     public async Task<IActionResult> Retry(long batchId, CancellationToken ct)
     {
         var actor = await RequireAsync("upload", ct);
+        RequireHandoffEnabled();
         await Imports.RetryValidationAsync(batchId, actor, Correlation(), ct);
         return Accepted($"/api/logistics/nk/{SourceCode}/batches/{batchId}", new { batchId = batchId.ToString(CultureInfo.InvariantCulture), status = "QUEUED" });
     }

@@ -76,7 +76,55 @@ var actualController=new PoHandoffController(store,new PoDatabase("not a connect
 actualController.ControllerContext=new ControllerContext{HttpContext=Context(l1)};
 try{await actualController.Download("NK_1000",13,default);Check(false,"controller default disabled");}catch(PoImportFault e){Check(e.Code=="HANDOFF_DISABLED"&&e.Status==409,"controller default disabled");}
 Check(typeof(PoImportsController).GetCustomAttribute<AuthorizeAttribute>()?.Policy=="FinanceBusiness","original PO API retains Finance-only policy");
-Console.WriteLine($"Completed {count} PO Handoff download checks. In-process only; HTTP authentication, SQL positive path and C4 reconciliation remain separate.");
+// Release-bound path: synthetic identities and ephemeral keys; no production key ring or SQL here.
+var tokenService=new PoWorkbookReleaseToken(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+var releaseContent=PoHandoffReconciliation.FromFinance(13,data.Start,71,data.Rows);
+var files=PoHandoffGenerator.Generate(13,71,data.Start,data.Rows).Sites;
+PoReleasedWorkbook Released(string site)
+{
+    var c=releaseContent.Single(x=>x.SiteCode==site);
+    return new(new(site=="1000"?101:102,13,data.Start,site,1,c.Profile,PoHandoffReconciliation.FingerprintVersion,c.Fingerprint,c.RowCount),files.Single(x=>x.SiteCode==site));
+}
+void InvalidMetadata(Action action,string name){try{action();}catch(InvalidDataException){Check(true,name);return;}Check(false,name);}
+var r1000=Released("1000");var token=tokenService.Issue(r1000.Identity);
+Check(tokenService.Read(token,13,"1000")==r1000.Identity,"protected workbook identity roundtrip");
+InvalidMetadata(()=>tokenService.Read(token,14,"1000"),"wrong period token blocked");
+InvalidMetadata(()=>tokenService.Read(token,13,"6000"),"wrong site token blocked");
+InvalidMetadata(()=>tokenService.Read(token[..20]+(token[20]=='A'?'B':'A')+token[21..],13,"1000"),"tampered token blocked");
+InvalidMetadata(()=>new PoWorkbookReleaseToken(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider()).Read(token,13,"1000"),"wrong key blocked");
+InvalidMetadata(()=>tokenService.Issue(r1000.Identity with{RowCount=0}),"empty release token blocked");
+InvalidMetadata(()=>tokenService.Issue(r1000.Identity with{Fingerprint=new string('g',64)}),"invalid fingerprint blocked");
+InvalidMetadata(()=>PoReleaseWorkbookMetadata.Read(r1000.File.Content!),"missing metadata blocked");
+var bound=PoReleaseWorkbookMetadata.Attach(r1000.File.Content!,token);
+Check(PoReleaseWorkbookMetadata.Read(bound)==token,"metadata chunk roundtrip");
+InvalidMetadata(()=>PoReleaseWorkbookMetadata.Attach(bound,token),"double attachment blocked");
+InvalidMetadata(()=>PoReleaseWorkbookMetadata.Attach(r1000.File.Content!,"invalid token"),"invalid metadata alphabet blocked");
+byte[] Alter(byte[] input,Action<ZipArchive> change)
+{
+    using var ms=new MemoryStream();ms.Write(input);ms.Position=0;
+    using(var zip=new ZipArchive(ms,ZipArchiveMode.Update,true))change(zip);
+    return ms.ToArray();
+}
+InvalidMetadata(()=>PoReleaseWorkbookMetadata.Read(Alter(bound,z=>z.GetEntry("docProps/custom.xml")!.Delete())),"removed custom part blocked");
+InvalidMetadata(()=>PoReleaseWorkbookMetadata.Read(Alter(bound,z=>{z.CreateEntry("DOCProps/custom.xml");})),"case variant duplicate part blocked");
+int releaseReads=0;
+Task<PoReleasedWorkbook> ReleaseRead(string site,int period,CancellationToken ct){releaseReads++;return Task.FromResult(Released(site));}
+Task<FileContentResult> ReleaseDownload(UserProfile user,string site, bool enabled=true)=>PoHandoffDownload.ExecuteReleasedAsync(Context(user),store,"NK_"+site,13,enabled,ReleaseRead,tokenService.Issue,NullLogger.Instance,default);
+foreach(var (user,site) in new[]{(l1,"1000"),(l6,"6000")})
+{
+    var f=await ReleaseDownload(user,site);var identity=tokenService.Read(PoReleaseWorkbookMetadata.Read(f.FileContents),13,site);
+    Check(identity==Released(site).Identity&&f.FileDownloadName==Released(site).File.FileName,"release-bound download "+site);
+    using var input=new MemoryStream(f.FileContents,false);
+    var parsed=new FinanceLogistics.Infrastructure.LogisticsNk.NkFileParser().Parse(input,f.FileDownloadName!,"NK_"+site,
+        new("SELECTED_MONTH",data.Start,data.Start.AddMonths(1),true,10000,site=="1000"?"WARNING":null),default,identity.Profile);
+    var actual=PoHandoffReconciliation.FromLogistics(13,data.Start,"NK_"+site,identity.Profile,parsed);
+    Check(parsed.Errors==0&&actual.Fingerprint==identity.Fingerprint&&PoHandoffReconciliation.Compare(releaseContent.Single(x=>x.SiteCode==site),actual).Equal,"metadata workbook exact parser roundtrip "+site);
+}
+var previousReads=releaseReads;
+try{await ReleaseDownload(l1,"6000");Check(false,"release path denies cross-site before SQL");}catch(IdentityFault e){Check(e.Status==403&&releaseReads==previousReads,"release path denies cross-site before SQL");}
+try{await ReleaseDownload(l1,"1000",false);Check(false,"release path disabled before SQL");}catch(PoImportFault e){Check(e.Code=="HANDOFF_DISABLED"&&releaseReads==previousReads,"release path disabled before SQL");}
+try{await PoHandoffDownload.ExecuteReleasedAsync(Context(l1),store,"NK_1000",13,true,(s,p,ct)=>Task.FromResult(Released("6000")),tokenService.Issue,NullLogger.Instance,default);Check(false,"wrong site result blocked");}catch(PoImportFault e){Check(e.Code=="HANDOFF_PO_UNAVAILABLE","wrong site result blocked");}
+Console.WriteLine($"Completed {count} PO Handoff download checks. In-process only; release token and workbook envelope tested; HTTP and SQL concurrency remain separate.");
 public class Proxy:DispatchProxy
 {
  public Func<MethodInfo,object?[]?,object?> Handler=null!;

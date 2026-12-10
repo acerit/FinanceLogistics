@@ -21,7 +21,7 @@ public sealed class SqlPoControlledRelease(PoDatabase database)
     public static string Digest(PoTrustedReviewSnapshot snapshot) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(snapshot)));
     private static async Task GuardAsync(SqlConnection c, SqlTransaction? tx, CancellationToken ct)
     {
-        await using var cmd=c.Command("SELECT CASE WHEN DB_NAME()=N'FinanceLogistics_Dev_M1_Test' AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1 THEN 1 ELSE 0 END;",tx);
+        await using var cmd=c.Command("SELECT CASE WHEN DB_NAME() IN (N'FinanceLogistics_Dev_M1_Test',N'FinanceLogistics_Dev_M1_Portal_Test') AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1 THEN 1 ELSE 0 END;",tx);
         if(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct))!=1) throw Block("PO_RELEASE_TEST_DATABASE_REQUIRED");
     }
     private static async Task SetupAsync(SqlConnection c,CancellationToken ct)
@@ -68,6 +68,10 @@ public sealed class SqlPoControlledRelease(PoDatabase database)
             throw new InvalidOperationException("Serializable transaction required.");
         await GuardAsync(c,tx,ct);
         var review=await SqlPoReleaseWriter.PreviewAsync(c,tx,periodId,requirementId,batchId,actorId,ct);
+        // The requirement and period are already locked by the writer preview.
+        // Do not publish an older READY batch after a newer upload has arrived.
+        await using(var latest=c.Command("SELECT TOP(1) BatchId FROM ingest.ImportBatch WITH(UPDLOCK,HOLDLOCK) WHERE RequirementId=@req AND SourceCode='PO_UPDATED' ORDER BY VersionNo DESC;",tx,("@req",requirementId)))
+            if(Convert.ToInt64(await latest.ExecuteScalarAsync(ct))!=batchId) throw Block("PO_RELEASE_NEWER_UPLOAD_EXISTS");
         // Validate job success server-side, not just UI. READY implies the worker can no longer modify rows.
         await using(var job=c.Command("SELECT COUNT(*) FROM ops.ProcessingJob WHERE IdempotencyKey=CONCAT('po-validate:',@batch) AND JobType='PO_VALIDATE' AND Status='SUCCEEDED';",tx,("@batch",batchId)))
             if(Convert.ToInt32(await job.ExecuteScalarAsync(ct))!=1) throw Block("PO_RELEASE_JOB_NOT_SUCCEEDED");

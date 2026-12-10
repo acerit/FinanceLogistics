@@ -147,6 +147,55 @@ public static class FinanceSourceProfiles
             new("AfsPaymentReference", "Chứng từ thanh toán AFS", 6, FinanceFieldKind.Identifier, 200, false, 6),
         ]),
     ];
+    // Physical variant of the same approved 21-field logical contract. Not a new template version.
+    internal const string SupplierCompactSheet = "XXAPR015___Supplier_Payment_Re_";
+    internal static FinanceSourceProfile SupplierCompact(FinanceSourceProfile p)
+    {
+        if(p.SourceCode!="SUPPLIER_PAYMENT_REGISTER" || p.Code!="PAYMENT_ORACLE_XXAPR015_V1")
+            throw new InvalidDataException("Unexpected supplier profile.");
+        return p with { Sheet=SupplierCompactSheet, HeaderStart=15, HeaderEnd=15, DataStart=17, Width=25,
+            Fields=p.Fields.Select(f=>f with {
+                Column=f.Column>=8 && f.Column<=24 ? f.Column-1 : f.Column,
+                HeaderColumn=f.Column>=8 && f.Column<=24 ? f.Column-1 : f.Column
+            }).ToArray() };
+    }
+    internal static string SupplierCompactHeader(FinanceField f) => f.Property switch {
+        "AccountName"=>"AccountName", "SupplierNumber"=>"SupplierNum", "SupplierName"=>"SupplierName",
+        "SupplierSite"=>"SupplierSite", "AlternateSiteName"=>"Alt SiteName", "PaymentDate"=>"PaymentDate",
+        "PaymentCurrency"=>"PaymentCurr.", "PaymentMethod"=>"PaymentMethod", "InvoiceNumber"=>"InvNum",
+        "VoucherNumber"=>"Voucher Num", "PaymentDocumentNumber"=>"Pmt doc.Num",
+        "PaymentVoucherNumber"=>"Pmt VoucherNum", _=>f.Header
+    };
+    public static string ManualSheet(string source) => source switch {
+        "SUPPLIER_PAYMENT_REGISTER" => "FinLog_SPR_Input", "AP_REPORT" => "FinLog_AP_Input",
+        "RECEIPT_APPLICATION" => "FinLog_RA_Input", "EX_USD" => "FinLog_USD_Input", "EX_VND" => "FinLog_VND_Input",
+        _ => throw new InvalidDataException("Unsupported manual input source.")
+    };
+    public static FinanceSourceProfile ManualInput(FinanceSourceProfile p)
+    {
+        if(!FinanceWorkbookFormats.IsCurrent(p)) throw new InvalidDataException("Manual input requires a current profile.");
+        // Preserve the compact Oracle SPR column positions (including unused columns).
+        if(p.SourceCode=="SUPPLIER_PAYMENT_REGISTER") {
+            p=SupplierCompact(p);
+            p=p with { Fields=p.Fields.Select(f=>f with { Header=SupplierCompactHeader(f) }).ToArray() };
+        }
+        return p with { Sheet=ManualSheet(p.SourceCode), HeaderStart=1, HeaderEnd=1, DataStart=2,
+            Fields=p.Fields.Select(f=>f with { HeaderColumn=f.Column }).ToArray() };
+    }
+    // Explicit paste layouts: no inference from transaction values. Keep HF4 sheet intact.
+    public const string SprCompactManualSheet = "FinLog_SPR_Compact_Input";
+    public const string SprLegacyManualSheet = "FinLog_SPR_Legacy_Input";
+    public static bool IsManualSheet(FinanceSourceProfile p,string sheet) =>
+        sheet==ManualSheet(p.SourceCode) || p.SourceCode=="SUPPLIER_PAYMENT_REGISTER" &&
+        (sheet==SprCompactManualSheet || sheet==SprLegacyManualSheet);
+    public static FinanceSourceProfile SupplierPasteInput(FinanceSourceProfile p,bool legacy)
+    {
+        if(p.SourceCode!="SUPPLIER_PAYMENT_REGISTER" || p.Code!="PAYMENT_ORACLE_XXAPR015_V1")throw new InvalidDataException("Unexpected supplier profile.");
+        if(!legacy)p=SupplierCompact(p);
+        return p with {Sheet=legacy?SprLegacyManualSheet:SprCompactManualSheet,HeaderStart=1,HeaderEnd=1,DataStart=2,
+            Fields=p.Fields.Select(f=> {var col=!legacy&&f.Property=="PayeeName"?24:f.Column;
+                return f with {Column=col,HeaderColumn=col,Header=legacy?f.Header:SupplierCompactHeader(f)};}).ToArray()};
+    }
     public const string MonthlyRaCode = "RA_ORACLE_XXARR019_V2_MONTHLY";
     // Same physical layout, different mandatory business date. Never mutate V1.
     public static readonly FinanceSourceProfile MonthlyRa = All.Single(p=>p.SourceCode=="RECEIPT_APPLICATION") with {

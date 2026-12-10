@@ -10,7 +10,7 @@ using FinanceLogistics.Application.Imports;
 using FinanceLogistics.Infrastructure.Imports;
 namespace FinanceLogistics.Infrastructure.LogisticsNk;
 
-public sealed partial class SqlNkImportService(PoDatabase database, LocalPoFileStorage files, NkSourceProfile definition) : INkSourceImportService
+public sealed partial class SqlNkImportService(PoDatabase database, LocalPoFileStorage files, NkSourceProfile definition, INkWorkbookVerifier? workbookVerifier = null) : INkSourceImportService
 {
     private bool Supports(string json) => NkSourcePolicy.Supports(definition, json);
     internal const string RequirementSql = """
@@ -66,6 +66,7 @@ public sealed partial class SqlNkImportService(PoDatabase database, LocalPoFileS
         if (extension != ".xlsx") throw new PoImportFault(400,"PROFILE_REQUIRES_XLSX","Hai mẫu NK chỉ nhận XLSX nguyên bản đã kiểm tra.");
         var media="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         await using var c = await database.OpenAsync(ct);
+        await NkControlledBinding.SetupAsync(c,ct);
         await NkSourceSql.RequireSourceAsync(c, null, command.ActorId, definition.SourceCode, ct);
         var initial = await RequirementAsync(c, command.RequirementId, ct);
         var limits = PoProfile.Limits(initial.Text("PolicySnapshotJson"));
@@ -73,7 +74,7 @@ public sealed partial class SqlNkImportService(PoDatabase database, LocalPoFileS
         var commitAttempted = false;
         try
         {
-            await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
+            await using var tx = (SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.Serializable,ct);
             var req = await LockRequirementAsync(c, tx, command.RequirementId, initial.Int("PeriodId"), ct);
             await NkSourceSql.RequireSourceAsync(c, tx, command.ActorId, definition.SourceCode, ct);
             await using var templateCmd = c.Command("""
@@ -85,6 +86,13 @@ public sealed partial class SqlNkImportService(PoDatabase database, LocalPoFileS
                 throw new PoImportFault(409, "TEMPLATE_UNSUPPORTED", "Mẫu chưa được bộ đọc nhập khẩu hiện tại hỗ trợ.");
             var selectedProfile = NkSourcePolicy.TemplateProfile(definition.SourceCode, template.Text("DefinitionJson"));
             var profile = selectedProfile.Code;
+            if(!selectedProfile.IsR1Layout || workbookVerifier is null)
+                throw new PoImportFault(409,"NK_HANDOFF_REQUIRED","Download the current Finance release workbook. Legacy uploads are not accepted.");
+            await using var storedStream=await files.OpenReadAsync(stored.StorageKey,ct);
+            var bytes=await NkControlledBinding.ReadBytesAsync(storedStream,ct);
+            var verifiedRelease=NkControlledBinding.VerifyUpload(bytes,stored.Sha256,req.Int("PeriodId"),selectedProfile,workbookVerifier);
+            // Close before idempotency cleanup (Windows does not delete an open file).
+            await storedStream.DisposeAsync();
             var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(PoProfile.Serialize(new {
                 hash = Convert.ToHexString(stored.Sha256), command.TemplateVersionId, command.ActorId,
                 originalName, profile
@@ -112,7 +120,8 @@ public sealed partial class SqlNkImportService(PoDatabase database, LocalPoFileS
             limits = PoProfile.Limits(req.Text("PolicySnapshotJson"));
             if (stored.SizeBytes > limits.Bytes) throw new PoImportFault(413, "FILE_TOO_LARGE", "Dung lượng vượt chính sách kỳ.");
             var policy = NkSourcePolicy.Resolve(req.Text("PolicySnapshotJson"), DateOnly.FromDateTime(req.Date("StartDate")), DateOnly.FromDateTime(req.Date("EndDateExclusive")), selectedProfile);
-            var options = PoProfile.Serialize(new { profile, sourceCode=definition.SourceCode, scopeCode=definition.ScopeCode, coverageProperty=definition.CoverageProperty, dateTextCentury=2000, periodMode=policy.PeriodMode, maxRows=limits.Rows,
+            await NkControlledBinding.RequireCurrentAsync(c,tx,verifiedRelease.Identity,req.Int("PeriodId"),selectedProfile,ct);
+            var options = PoProfile.Serialize(new { verifiedRelease, profile, sourceCode=definition.SourceCode, scopeCode=definition.ScopeCode, coverageProperty=definition.CoverageProperty, dateTextCentury=2000, periodMode=policy.PeriodMode, maxRows=limits.Rows,
                 startDate=policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 endDateExclusive=policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 allowCachedAmountFormulas=policy.AllowCachedAmountFormulas,

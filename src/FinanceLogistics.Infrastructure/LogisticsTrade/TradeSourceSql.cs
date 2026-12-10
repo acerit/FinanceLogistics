@@ -19,6 +19,7 @@ internal static class TradeSourceSql
               AND EXISTS(SELECT 1 FROM sec.AppUser u WHERE u.UserId=@actor AND u.IsActive=1 AND (
                 EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode='FINANCE')
                 OR (EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode='LOGISTICS')
+                    AND (SELECT COUNT(*) FROM sec.UserSite us WHERE us.UserId=u.UserId)=1
                     AND NOT EXISTS(SELECT 1 FROM cfg.ScopeSite ss WHERE ss.ScopeCode=@scope AND NOT EXISTS(
                         SELECT 1 FROM sec.UserSite us WHERE us.UserId=u.UserId AND us.SiteCode=ss.SiteCode)))
               ));

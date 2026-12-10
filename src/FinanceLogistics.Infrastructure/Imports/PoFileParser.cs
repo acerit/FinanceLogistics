@@ -41,12 +41,18 @@ public sealed partial class PoFileParser
             var extension = Path.GetExtension(originalName).ToLowerInvariant();
             if (PoProfile.IsFinance(profile))
             {
-                if (extension != ".xlsx") Error(result, "PROFILE_REQUIRES_XLSX", "Mẫu PO Finance chỉ nhận XLSX nguyên bản.");
+                if (profile == PoProfile.FinanceCode && extension != ".xlsx") Error(result, "PROFILE_REQUIRES_XLSX", "Mẫu PO Finance chỉ nhận XLSX nguyên bản.");
                 else if (periodMode is not (PoProfile.SelectedMonth or PoProfile.YearToPeriod))
                     Error(result, "PERIOD_POLICY_UNSUPPORTED", "Chính sách kỳ của batch không được hỗ trợ.");
                 else if (profile == PoProfile.FinanceProductLineCode && (periodMode != PoProfile.SelectedMonth || start.Day != 1 || end != start.AddMonths(1)))
                     Error(result, "PERIOD_POLICY_UNSUPPORTED", "PO Product Line requires an exact calendar month.");
-                else ParseFinanceExcel(stream, result, start, end, maxRows, periodMode, ct, profile);
+                else
+                {
+                    using var converted = extension == ".csv"
+                        ? FinanceSources.FinanceWorkbookFormats.PoCsv(stream, ct)
+                        : FinanceSources.FinanceWorkbookFormats.PrepareExcel(stream, extension, ct);
+                    ParseFinanceExcel(converted ?? stream, result, start, end, maxRows, periodMode, ct, profile, extension == ".csv" ? "CSV" : "PO update");
+                }
             }
             else if (profile != PoProfile.Code) Error(result, "PROFILE_UNSUPPORTED", "Profile chưa được hỗ trợ.");
             else if (extension == ".csv") ParseCsv(stream, result, start, end, maxRows, ct);
@@ -54,6 +60,7 @@ public sealed partial class PoFileParser
             else Error(result, "FILE_TYPE_UNSUPPORTED", "Chỉ nhận .csv, .xlsx hoặc .xls đúng định dạng.");
         }
         catch (OperationCanceledException) { throw; }
+        catch (FinanceSources.FinanceFormatException e) { Error(result,e.Code,e.Message); }
         catch (Exception ex) when (ex is DecoderFallbackException or MalformedLineException
             or InvalidDataException or XmlException or FormatException or ArgumentException
             || ex.GetType().Namespace?.StartsWith("ExcelDataReader", StringComparison.Ordinal) == true)

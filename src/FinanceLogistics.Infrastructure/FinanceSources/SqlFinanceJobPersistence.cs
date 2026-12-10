@@ -7,6 +7,9 @@ namespace FinanceLogistics.Infrastructure.FinanceSources;
 
 public sealed partial class SqlFinanceJobProcessor
 {
+    public static bool ShouldPersistRaw(string sourceCode,string kind) =>
+        sourceCode!="SUPPLIER_PAYMENT_REGISTER" || kind=="DATA";
+
     private async Task SaveResultAsync(FinanceJobLease lease, FinanceSourceProfile profile, ParsedFinanceFile parsed, CancellationToken ct)
     {
         await using var c = await database.OpenAsync(ct);
@@ -31,7 +34,7 @@ public sealed partial class SqlFinanceJobProcessor
         using var raw = new DataTable();
         raw.Columns.Add("BatchId", typeof(long)); raw.Columns.Add("SheetName", typeof(string));
         raw.Columns.Add("RecordNumber", typeof(int)); raw.Columns.Add("CellsJson", typeof(string));
-        foreach (var row in parsed.Rows) raw.Rows.Add(lease.BatchId, row.SheetName, row.RecordNumber, PoProfile.Serialize(new FinanceRawPayload(row.Kind,row.Cells)));
+        foreach (var row in parsed.Rows.Where(row=>ShouldPersistRaw(profile.SourceCode,row.Kind))) raw.Rows.Add(lease.BatchId, row.SheetName, row.RecordNumber, PoProfile.Serialize(new FinanceRawPayload(row.Kind,row.Cells)));
         await BulkAsync(c, tx, "ingest.RawRow", raw, ct);
         await using var readIds = c.Command("SELECT RawRowId,RecordNumber,SheetName FROM ingest.RawRow WHERE BatchId=@batch;", tx, ("@batch", lease.BatchId));
         var ids = (await readIds.RowsAsync(ct)).ToDictionary(r => (r.Text("SheetName"), r.Int("RecordNumber")), r => r.Long("RawRowId"));

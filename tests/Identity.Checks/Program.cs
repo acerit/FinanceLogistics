@@ -20,6 +20,7 @@ var source1000 = new SourceAccess("LOGISTICS_1000", "SITE_1000", "LOGISTICS", ["
 var source6000 = new SourceAccess("LOGISTICS_6000", "SITE_6000", "LOGISTICS", ["6000"], true);
 var po = new SourceAccess("PO_UPDATED", "FINANCE_SHARED", "FINANCE", ["1000", "6000"], true);
 Check(AccessRules.CanAccessSource(logistics1000, source1000, "upload"), "Logistics 1000 can upload its source");
+Check(!AccessRules.CanAccessSource(logistics1000 with { Sites = ["1000", "6000"] }, source1000), "Dual-site Logistics-only assignment fails closed");
 Check(!AccessRules.CanAccessSource(logistics1000, source6000), "Logistics 1000 cannot read site 6000");
 Check(!AccessRules.CanAccessSource(logistics1000, po), "Logistics cannot access PO even when one site matches");
 Check(!AccessRules.CanAccessSource(logistics1000, source1000 with { Sites = ["1000", "6000"] }), "Multi-site scope needs every site");

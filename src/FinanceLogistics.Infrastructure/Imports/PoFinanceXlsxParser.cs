@@ -103,7 +103,7 @@ public sealed partial class PoFileParser
     }
 
     private static void ParseFinanceExcel(Stream stream, ParsedPoFile result, DateOnly start, DateOnly end,
-        int maxRows, string periodMode, CancellationToken ct, string profile)
+        int maxRows, string periodMode, CancellationToken ct, string profile, string sheetName = "PO update")
     {
         var productLine = profile == PoProfile.FinanceProductLineCode;
         var expectedHeaders = PoProfile.HeadersFor(profile);
@@ -119,7 +119,7 @@ public sealed partial class PoFileParser
         { Error(result, "EXCEL_EXPANSION_LIMIT", "Excel vượt giới hạn giải nén hoặc có mục trùng tên."); return; }
         var book = ReadXml(zip, "xl/workbook.xml");
         var sheets = book.Root?.Element(S + "sheets")?.Elements(S + "sheet").ToArray() ?? [];
-        if (sheets.Length != 1 || (string?)sheets[0].Attribute("name") != "PO update")
+        if (sheets.Length != 1 || (string?)sheets[0].Attribute("name") != sheetName || (string?)sheets[0].Attribute("state") is not (null or "visible"))
         { Error(result, "SHEET_LAYOUT", "PO Finance cần đúng một sheet tên PO update."); return; }
         var relations = ReadXml(zip, "xl/_rels/workbook.xml.rels").Root?.Elements(P + "Relationship").ToArray() ?? [];
         var relationId = (string?)sheets[0].Attribute(R + "id");
@@ -218,7 +218,7 @@ public sealed partial class PoFileParser
                 raw[i] = new(i + 1, header, text, formula is not null ? "Formula" : cell is null || text is null ? "Empty" : type,
                     address, formula is null ? null : "=" + formula, formula is null ? null : cell?.Element(S + "v")?.Value,
                     formulaOrigin, formula is null ? null : formulaKind ?? "normal", sharedId);
-                void Issue(string severity, string code, string message) => result.Issues.Add(new(severity, code, header, $"{address}: {message}", record, "PO update"));
+                void Issue(string severity, string code, string message) => result.Issues.Add(new(severity, code, header, $"{address}: {message}", record, sheetName));
                 if (type == "e") { Issue("ERROR", "EXCEL_CELL_ERROR", "Ô Excel đang lỗi; cần sửa ở nguồn."); continue; }
                 if (formula is not null)
                 {
@@ -251,7 +251,7 @@ public sealed partial class PoFileParser
             while (raw.Length > width && raw[^1].Text is null && raw[^1].Formula is null)
             { Array.Resize(ref raw, raw.Length - 1); Array.Resize(ref values, values.Length - 1); }
             if (!WithinLimits(result, raw.Select(x => (x.Text ?? "") + (x.Formula ?? "")).ToArray(), maxRows, ref characters)) break;
-            AddRow(result, values, headers, map, "PO update", record, start, end, seen, raw, true, date1904, periodMode);
+            AddRow(result, values, headers, map, sheetName, record, start, end, seen, raw, true, date1904, periodMode);
             // Formula/type errors predate AddRow's field validation, so invalidate the typed row explicitly.
             if (result.Issues.Skip(firstIssue).Any(x => x.Severity == "ERROR")) result.Rows[^1] = result.Rows[^1] with { Line = null };
             var line = result.Rows[^1].Line;
@@ -260,7 +260,7 @@ public sealed partial class PoFileParser
                 var key = PoProfile.Serialize(new[] { line.SourceCodeText, line.ReceiptNumber, line.PoNumber, line.PoLineReference });
                 if (businessKeys.TryGetValue(key, out var previous))
                     result.Issues.Add(new("WARNING", "RECEIPT_KEY_REPEATED", null,
-                        $"Souce + Receipt Num + PO Num + PO Line trùng dòng {previous}. Giữ cả hai; đây chưa phải khóa nghiệp vụ đã chốt.", record, "PO update"));
+                        $"Souce + Receipt Num + PO Num + PO Line trùng dòng {previous}. Giữ cả hai; đây chưa phải khóa nghiệp vụ đã chốt.", record, sheetName));
                 else businessKeys.Add(key, record);
             }
         }

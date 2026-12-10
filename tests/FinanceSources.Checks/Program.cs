@@ -6,6 +6,37 @@ using FinanceLogistics.Application.Imports;
 using FinanceLogistics.Infrastructure.FinanceSources;
 
 var parser=new FinanceFileParser();var checks=0;
+// Arbitrary private SPR input: no hardcoded file hash or row count, no DB write.
+// Output is limited to technical counts/codes/coordinates. Do not print cell values.
+if(args.Length>0&&args[0]=="--spr-private-file")
+{
+    if(args.Length!=4||!DateOnly.TryParseExact(args[2]+"-01","yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out var privateStart)
+        ||!int.TryParse(args[3],NumberStyles.Integer,CultureInfo.InvariantCulture,out var privateExpected)||privateExpected<1)
+    {Console.WriteLine("SPR_PRIVATE_USAGE: --spr-private-file <xlsx> <yyyy-MM> <expected-data-rows>");return 3;}
+    try
+    {
+        using var input=new FileStream(args[1],FileMode.Open,FileAccess.Read,FileShare.Read);
+        var result=parser.Parse(input,"supplier"+Path.GetExtension(args[1]).ToLowerInvariant(),"SUPPLIER_PAYMENT_REGISTER",
+            new FinanceParsePolicy("SELECTED_MONTH",privateStart,privateStart.AddMonths(1),false),profileCode:"PAYMENT_ORACLE_XXAPR015_V1");
+        var typed=result.Rows.Count(r=>r.Line is not null);
+        var persist=result.Rows.Count(r=>SqlFinanceJobProcessor.ShouldPersistRaw("SUPPLIER_PAYMENT_REGISTER",r.Kind));
+        var payee=result.Rows.Count(r=>r.Line?.GetValueOrDefault("PayeeName") is string name&&!string.IsNullOrWhiteSpace(name));
+        var payeeX=result.Rows.Where(r=>r.Kind=="DATA"&&r.SheetName=="XXAPR015___Supplier_Payment_Re_").Where(r=>r.Cells.Any(c=>c.Ordinal==24&&!string.IsNullOrWhiteSpace(c.Text))).ToArray();
+        var mappedX=payeeX.Count(r=>r.Line?.GetValueOrDefault("PayeeName") is string name&&name==r.Cells.Single(c=>c.Ordinal==24).Text?.Trim());
+        Console.WriteLine("=== SPR_PRIVATE_DIAGNOSTIC_BEGIN ===");
+        Console.WriteLine($"DataRows={result.DataRows}; TypedRows={typed}; Errors={result.Errors}; Warnings={result.Warnings}; Subtotal={result.Rows.Count(r=>r.Kind=="SUBTOTAL")}; Footer={result.Rows.Count(r=>r.Kind=="FOOTER")}; RawPersistenceCandidates={persist}");
+        Console.WriteLine($"ExpectedRows={privateExpected}; NonblankPayeeNames={payee}; PhysicalXNonblank={payeeX.Length}; XMappedExactly={mappedX}");
+        foreach(var g in result.Issues.GroupBy(i=>new{i.Severity,i.Code}).OrderBy(g=>g.Key.Severity).ThenBy(g=>g.Key.Code))Console.WriteLine($"{g.Key.Severity} {g.Key.Code} Count={g.Count()}");
+        foreach(var g in result.Issues.Where(i=>i.Code=="UNMAPPED_CELL").Select(i=>System.Text.RegularExpressions.Regex.Match(i.Message??"",@"^([A-Z]{1,3})([1-9][0-9]{0,6}):")).GroupBy(m=>m.Success?m.Groups[1].Value:"UNKNOWN"))
+            Console.WriteLine($"UNMAPPED_COLUMN={g.Key}; Count={g.Count()}");
+        bool ok=result.Errors==0&&result.DataRows==privateExpected&&typed==privateExpected&&persist==privateExpected&&mappedX==payeeX.Length;
+        Console.WriteLine(ok?"HF41_SPR_PRIVATE_PARSER_PASS":"HF41_SPR_PRIVATE_REVIEW_REQUIRED");
+        Console.WriteLine("=== SPR_PRIVATE_DIAGNOSTIC_END ===");return ok?0:2;
+    }
+    catch(IOException e){Console.WriteLine($"SPR_PRIVATE_IO_ERROR HRESULT=0x{e.HResult:X8}");return 3;}
+    catch(UnauthorizedAccessException e){Console.WriteLine($"SPR_PRIVATE_ACCESS_ERROR HRESULT=0x{e.HResult:X8}");return 3;}
+    catch(Exception e){Console.WriteLine("SPR_PRIVATE_DIAGNOSTIC_EXCEPTION "+e.GetType().Name);return 3;}
+}
 var policy=new FinanceParsePolicy("EXPLICIT_RANGE",new(2026,1,1),new(2027,1,1),true);
 void Check(bool value,string name){if(!value)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name);checks++;}
 ParsedFinanceFile Parse(FinanceSourceProfile profile,Dictionary<int,Dictionary<int,Cell>> rows,FinanceParsePolicy? p=null,string extension=".xlsx")
@@ -71,6 +102,20 @@ foreach(var profile in FinanceSourceProfiles.All)
  rows=Fixture.Rows(profile);parsed=Parse(profile,rows,policy with{Start=new(2026,3,1)});
  Check(parsed.Issues.Any(x=>x.Code=="WRONG_COVERAGE"),$"{profile.SourceCode} date coverage enforced, not dropped");
 }
+// HF4: explicit manual XLSX fallback, same typed schema and strict month.
+foreach(var profile in new[]{FinanceSourceProfiles.Get("AP_REPORT","AP_ORACLE_XXAPR017_V1"),FinanceSourceProfiles.Get("SUPPLIER_PAYMENT_REGISTER","PAYMENT_ORACLE_XXAPR015_V1"),FinanceSourceProfiles.CorrectedMonthlyRa,FinanceSourceProfiles.Get("EX_USD","EX_USD_WORKBOOK_V2"),FinanceSourceProfiles.Get("EX_VND","EX_VND_WORKBOOK_V2")})
+{
+    var manual=FinanceSourceProfiles.ManualInput(profile);
+    var rows=Fixture.Rows(manual);
+    if(profile.SourceCode=="SUPPLIER_PAYMENT_REGISTER"){rows.Remove(manual.DataStart+2);rows.Remove(manual.DataStart+3);}
+    var month=new FinanceParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false);
+    var parsed=Parse(manual,rows,month);
+    Check(parsed.Errors==0&&parsed.DataRows==2&&parsed.Rows.Count(x=>x.Line is not null)==2&&parsed.Issues.Any(x=>x.Code=="MANUAL_INPUT_RECONCILE"),$"{profile.SourceCode} manual input maps to typed rows with reconciliation warning");
+    Check(Parse(manual,rows,month with {Start=new(2026,3,1),EndExclusive=new(2026,4,1)}).Issues.Any(x=>x.Code=="WRONG_COVERAGE"),$"{profile.SourceCode} manual input enforces selected month");
+    Check(Parse(manual,rows,month with {PeriodMode="EXPLICIT_RANGE"}).Issues.Any(x=>x.Code=="PERIOD_POLICY_UNSUPPORTED"),$"{profile.SourceCode} manual input rejects nonmonthly policy");
+    rows[1][manual.Fields[0].HeaderColumn]=new("Wrong header");
+    Check(Parse(manual,rows,month).Issues.Any(x=>x.Code=="HEADER_MISMATCH"),$"{profile.SourceCode} manual input rejects header changes");
+}
 var ap=FinanceSourceProfiles.Get("AP_REPORT");var a=Fixture.Rows(ap);
 a[ap.DataStart][7]=new("000077","str","\"000077\"");
 var good=Parse(ap,a);Check(good.Errors==0&&(string?)good.Rows[0].Line!["InvoiceNumber"]=="000077","AP literal formula cache matched");
@@ -95,6 +140,106 @@ s[supplier.DataStart][26]=new("unexpected moved Payee");Check(Parse(supplier,s).
 s=Fixture.Rows(supplier);s[supplier.DataStart][24]=new("Y");good=Parse(supplier,s);Check(good.Errors==0&&good.DataRows==2&&good.Issues.Any(x=>x.Code=="VOID_PAYMENT"),"Supplier void Y retained and flagged");
 s=Fixture.Rows(supplier);s.Remove(supplier.DataStart+3);Check(Parse(supplier,s).Issues.Any(x=>x.Code=="FOOTER_MISSING"),"Truncated supplier missing End of Report blocked");
 s=Fixture.Rows(supplier);s[supplier.DataStart+4]=new(s[supplier.DataStart]);Check(Parse(supplier,s).Issues.Any(x=>x.Code=="DATA_AFTER_FOOTER"),"Supplier data after footer not silently dropped");
+// Persistence contract: control rows still classified by parser for audit but not inserted.
+Check(!SqlFinanceJobProcessor.ShouldPersistRaw("SUPPLIER_PAYMENT_REGISTER","SUBTOTAL") &&
+      !SqlFinanceJobProcessor.ShouldPersistRaw("SUPPLIER_PAYMENT_REGISTER","FOOTER") &&
+       SqlFinanceJobProcessor.ShouldPersistRaw("SUPPLIER_PAYMENT_REGISTER","DATA") &&
+       SqlFinanceJobProcessor.ShouldPersistRaw("AP_REPORT","DATA"),"Supplier controls excluded from new DB writes");
+// Compact geometry fixture independent of reader's layout resolver.
+var compact=supplier with {Sheet="XXAPR015___Supplier_Payment_Re_",HeaderEnd=15,DataStart=17,Width=25,
+    Fields=supplier.Fields.Select(f=>f with {Column=f.Column>=8&&f.Column<=24?f.Column-1:f.Column,
+        HeaderColumn=f.Column>=8&&f.Column<=24?f.Column-1:f.Column}).ToArray()};
+var compactRows=Fixture.Rows(compact);
+var compactHeaders=new[]{"AccountName","SupplierNum","SupplierName","SupplierSite","Alt SiteName","PaymentDate","PaymentCurr.","PaymentMethod","InvNum","Voucher Num","Invoice Date","GL Date","Invoice Amount","Payment Amount","Functional Amount","Discount Amount","Pmt doc.Num","Pmt VoucherNum","PPR","Void Status","Payee Name"};
+for(var i=0;i<compact.Fields.Length;i++)compactRows[15][compact.Fields[i].HeaderColumn]=new(compactHeaders[i]);
+compactRows[19]=new(){{16,new("Subtotal :")},{17,new("200.5","n")},{18,new("200.5","n")},{19,new("200.5","n")}};
+var compactMonth=new FinanceParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false);
+var compactParsed=Parse(compact,compactRows,compactMonth);
+Check(compactParsed.Errors==0&&compactParsed.DataRows==2&&compactParsed.Rows.Count(r=>r.Kind=="SUBTOTAL")==1,"SPR compact physical geometry");
+Check(compactParsed.Rows[0].Line?["PaymentDate"] is DateOnly day&&day==new DateOnly(2026,2,12)&&compactParsed.Rows[0].Line?["PayeeName"] is "TEST PayeeName","SPR compact field mapping");
+compactRows[16]=new(){{8,new("12/02/2026")}};
+Check(Parse(compact,compactRows,compactMonth).Issues.Any(i=>i.Code=="SUPPLIER_SEPARATOR_NOT_EMPTY"),"SPR data in separator cannot disappear");
+compactRows.Remove(16);
+compactRows[15][8]=new("Wrong Date");
+Check(Parse(compact,compactRows,compactMonth).Issues.Any(i=>i.Code=="HEADER_MISMATCH"),"SPR compact wrong header rejected");
+compactRows[15][8]=new("PaymentDate");
+Check(Parse(compact,compactRows,new FinanceParsePolicy("SELECTED_MONTH",new(2026,1,1),new(2026,2,1),false)).Issues.Any(i=>i.Code=="WRONG_COVERAGE"),"SPR compact wrong month rejected");
+compactRows[19][2]=new("unexpected supplier");
+Check(Parse(compact,compactRows,compactMonth).Errors>0,"SPR malformed subtotal is not silently discarded");
+// HF4.1 synthetic fixture: actual Oracle header W:X, Payee header Y,
+// but Payee data in X:Y merge. Only that exact data-row geometry is supported.
+{
+    var rows=Fixture.Rows(compact);
+    for(var i=0;i<compact.Fields.Length;i++)rows[15][compact.Fields[i].HeaderColumn]=new(compactHeaders[i]);
+    rows[19]=new(){{16,new("Subtotal :")},{17,new("200.5","n")},{18,new("200.5","n")},{19,new("200.5","n")}};
+    rows[17].Remove(25);rows[17][24]=new("TEST PAYEE X");
+    rows[18].Remove(25);rows[18][24]=new("TEST PAYEE FORMULA","str","\"TEST PAYEE FORMULA\"");
+    string[] ranges=["W15:X15","B17:C17","E17:F17","N17:O17","X17:Y17","X18:Y18"];
+    ParsedFinanceFile ReadMerged(params string[] merges)
+    {using var stream=Fixture.Write(compact,rows,merges);return parser.Parse(stream,"supplier.xlsx",compact.SourceCode,compactMonth,profileCode:compact.Code);}
+    var parsed=ReadMerged(ranges);
+    Check(parsed.Errors==0&&parsed.DataRows==2&&parsed.Rows.Count(r=>r.Line is not null)==2,"HF41 merged X:Y data accepted with original Y header");
+    Check(parsed.Rows[0].Line?["PayeeName"] is "TEST PAYEE X"&&parsed.Rows[0].Line?["VoidStatus"] is "N"&&parsed.Rows[1].Line?["PayeeName"] is "TEST PAYEE FORMULA","HF41 Payee X and literal formula mapped without changing VoidStatus");
+    Check(parsed.Rows[0].Cells.Any(c=>c.Ordinal==24&&c.CellReference=="X17"&&c.Text=="TEST PAYEE X"),"HF41 original raw cell address retained");
+    Check(parsed.Rows.Count(r=>r.Kind=="SUBTOTAL")==1&&parsed.Rows.Count(r=>r.Kind=="FOOTER")==1&&parsed.Rows.Count(r=>SqlFinanceJobProcessor.ShouldPersistRaw("SUPPLIER_PAYMENT_REGISTER",r.Kind))==2,"HF41 controls excluded from persistence");
+    Check(ReadMerged("W15:X15").Issues.Count(i=>i.Code=="UNMAPPED_CELL"&&i.Severity=="ERROR")==2,"HF41 no merge evidence rejects X data");
+    Check(ReadMerged("X17:Y18").Issues.Any(i=>i.Code=="UNMAPPED_CELL"&&i.Severity=="ERROR"),"HF41 vertical/overwide merge rejected");
+    Check(ReadMerged([..ranges,"W17:X17"]).Issues.Any(i=>i.Code=="UNMAPPED_CELL"&&i.RecordNumber==17),"HF41 overlapping merge rejected");
+    rows[17][25]=new("COMPETING PAYEE");
+    Check(ReadMerged(ranges).Issues.Any(i=>i.Code=="UNMAPPED_CELL"&&i.RecordNumber==17),"HF41 competing Y value rejected");
+    rows[17].Remove(25);rows[17][3]=new("UNEXPECTED C");
+    Check(ReadMerged(ranges).Issues.Any(i=>i.Code=="UNMAPPED_CELL"&&i.RecordNumber==17),"HF41 other unmapped cells still blocked");
+    rows[17].Remove(3);rows[17][24]=new("WRONG CACHE","str","\"TEST PAYEE X\"");
+    Check(ReadMerged(ranges).Issues.Any(i=>i.Code=="FORMULA_CACHE_MISMATCH"&&i.RecordNumber==17),"HF41 Payee X still validates formula cache");
+    rows[17][24]=new("TEST PAYEE X");rows[17][8]=new("01/03/2026");
+    Check(ReadMerged(ranges).Issues.Any(i=>i.Code=="WRONG_COVERAGE"&&i.RecordNumber==17),"HF41 monthly validation unchanged");
+    // Manual format must not inherit the Oracle alias even when a merge is present.
+    var manual=FinanceSourceProfiles.ManualInput(supplier);var manualRows=Fixture.Rows(manual);manualRows.Remove(4);manualRows.Remove(5);
+    manualRows[2].Remove(25);manualRows[2][24]=new("WRONG MANUAL X");
+    using(var stream=Fixture.Write(manual,manualRows,["X2:Y2"]))
+        Check(parser.Parse(stream,"supplier.xlsx",manual.SourceCode,compactMonth,profileCode:manual.Code).Issues.Any(i=>i.Code=="UNMAPPED_CELL"&&i.Severity=="ERROR"),"HF41 manual template remains strict");
+}
+// HF42 explicit paste layouts, no shifting by guessed data values.
+foreach(bool legacy in new[]{false,true})
+{
+    var paste=FinanceSourceProfiles.SupplierPasteInput(supplier,legacy);
+    var rows=Fixture.Rows(paste);rows.Remove(4);rows.Remove(5);
+    int C(string property)=>paste.Fields.Single(f=>f.Property==property).Column;
+    rows[2][C("PaymentDate")]=new("6-Feb-26");rows[2][C("PayeeName")]=new("SYNTHETIC PAYEE");
+    rows[4]=new(){{C("InvoiceAmount"),new("Subtotal :")},{C("PaymentAmount"),new("200.5","n")},{C("FunctionalAmount"),new("200.5","n")},{C("DiscountAmount"),new("0","n")}};
+    var parsed=Parse(paste,rows,new("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false));
+    Check(parsed.Errors==0&&parsed.DataRows==2&&parsed.Rows[0].Line?["PayeeName"] is "SYNTHETIC PAYEE"&&parsed.Rows[0].Line?["PaymentDate"] is DateOnly hf42PaymentDate&&hf42PaymentDate==new DateOnly(2026,2,6),$"HF42 {paste.Sheet} physical paste and Oracle text date");
+    Check(parsed.Rows.Count(x=>x.Kind=="SUBTOTAL")==1&&parsed.Rows.Count(x=>SqlFinanceJobProcessor.ShouldPersistRaw("SUPPLIER_PAYMENT_REGISTER",x.Kind))==2,$"HF42 {paste.Sheet} exact subtotal excluded");
+    rows[2][legacy?26:25]=new("CONFLICT");
+    Check(Parse(paste,rows,new("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false)).Issues.Any(x=>x.Code=="UNMAPPED_CELL"&&x.Severity=="ERROR"),$"HF42 {paste.Sheet} competing extra cell blocked");
+}
+
+var sprRealIndex=Array.IndexOf(args,"--spr-real-file");
+if(sprRealIndex>=0)
+{
+    using var input=File.OpenRead(args[sprRealIndex+1]);
+    var actual=parser.Parse(input,"supplier.xlsx","SUPPLIER_PAYMENT_REGISTER",
+        new FinanceParsePolicy("SELECTED_MONTH",new(2026,1,1),new(2026,2,1),false),profileCode:"PAYMENT_ORACLE_XXAPR015_V1");
+    Console.WriteLine($"SPR data={actual.DataRows}; typed={actual.Rows.Count(r=>r.Line is not null)}; errors={actual.Errors}; warnings={actual.Warnings}; subtotal={actual.Rows.Count(r=>r.Kind=="SUBTOTAL")}; footer={actual.Rows.Count(r=>r.Kind=="FOOTER")}");
+    foreach(var issue in actual.Issues.Where(i=>i.Severity=="ERROR").Take(30))Console.WriteLine($"ERROR {issue.Code} row={issue.RecordNumber} col={issue.Column}");
+    Check(actual.Errors==0 && actual.DataRows==425 && actual.Rows.Count(r=>r.Line is not null)==425 && actual.Rows.Count(r=>r.Kind=="SUBTOTAL")==10 && actual.Rows.Count(r=>r.Kind=="FOOTER")==1,"SPR January real file 425 transactions / 10 subtotal / 1 footer");
+    Check(actual.Rows.Count(r=>SqlFinanceJobProcessor.ShouldPersistRaw("SUPPLIER_PAYMENT_REGISTER",r.Kind))==425,"SPR persistence candidates = 425");
+    Check(actual.Rows.Count(r=>r.Line?.GetValueOrDefault("PaymentCurrency") is "VND")==332 && actual.Rows.Count(r=>r.Line?.GetValueOrDefault("PaymentCurrency") is "USD")==93,"SPR currency counts");
+    Check(actual.Rows.Count(r=>r.Line?.GetValueOrDefault("PaymentAmount") is decimal amount && amount<0)==12,"SPR negative payments retained");
+    Console.WriteLine("SPR_REAL_FILE_CHECKS_PASS");
+}
+var hf4SprIndex=Array.IndexOf(args,"--hf4-spr-sample");
+if(hf4SprIndex>=0)
+{
+    using var sample=File.OpenRead(args[hf4SprIndex+1]);
+    Check(Convert.ToHexString(SHA256.HashData(sample))=="F46A270C11863BAB0E53C4EE3876C36F7EC91523179421D6B28F13E9F54E582D","HF4 SPR sample checksum");
+    sample.Position=0;
+    var actual=parser.Parse(sample,"supplier.xlsx","SUPPLIER_PAYMENT_REGISTER",new FinanceParsePolicy("SELECTED_MONTH",new(2026,1,1),new(2026,2,1),false),profileCode:"PAYMENT_ORACLE_XXAPR015_V1");
+    Console.WriteLine($"HF4 SPR: data={actual.DataRows}; typed={actual.Rows.Count(x=>x.Line is not null)}; errors={actual.Errors}; warnings={actual.Warnings}");
+    foreach(var i in actual.Issues.Where(x=>x.Severity=="ERROR"))Console.WriteLine($"ERROR {i.Code} row={i.RecordNumber} col={i.Column}");
+    Check(actual.Errors==0&&actual.DataRows==4&&actual.Rows.Count(x=>x.Line is not null)==4&&actual.Rows.Count(x=>x.Kind=="SUBTOTAL")==1&&actual.Rows.Count(x=>x.Kind=="FOOTER")==1,"HF4 SPR sample: four transactions, no subtotal/footer in typed rows");
+    Console.WriteLine("HF4_SPR_SAMPLE_PASS");
+}
 // Both payment sources retain their V1 contract and add a separately frozen V2 contract.
 var newUsd=FinanceSourceProfiles.Get("EX_USD","EX_USD_WORKBOOK_V2");
 var newVnd=FinanceSourceProfiles.Get("EX_VND","EX_VND_WORKBOOK_V2");
@@ -259,6 +404,7 @@ if(raR1Index>=0)
  Check(actual.Rows.Count==22 && actual.DataRows==22 && typed==3 && coverage==19 && actual.Errors==19,"RA real multi-month workbook rejected for January, all 22 raw rows retained");
 }
 Console.WriteLine($"Completed {checks} checks. SQL/AD/Windows/concurrency integration is a separate required gate.");
+return 0;
 record Cell(string? Value,string Type="inlineStr",string? Formula=null,string? FormulaKind=null,string? SharedId=null,string? Range=null);
 static class Fixture
 {
@@ -274,7 +420,7 @@ static class Fixture
   return rows;
  }
  static string Label(int c){var t="";for(;c>0;c=(c-1)/26)t=(char)('A'+(c-1)%26)+t;return t;}
- public static MemoryStream Write(FinanceSourceProfile p,Dictionary<int,Dictionary<int,Cell>> rows)
+ public static MemoryStream Write(FinanceSourceProfile p,Dictionary<int,Dictionary<int,Cell>> rows,string[]? merges=null)
  {
   var stream=new MemoryStream();using(var zip=new ZipArchive(stream,ZipArchiveMode.Create,true))
   {
@@ -288,6 +434,7 @@ static class Fixture
     if(c.Formula is not null){var f=new XElement(S+"f",c.Formula);if(c.FormulaKind is not null)f.Add(new XAttribute("t",c.FormulaKind));if(c.SharedId is not null)f.Add(new XAttribute("si",c.SharedId));if(c.Range is not null)f.Add(new XAttribute("ref",c.Range));cell.Add(f);}
     if(c.Value is not null)cell.Add(c.Type=="inlineStr"?new XElement(S+"is",new XElement(S+"t",c.Value)):new XElement(S+"v",c.Value));return cell;
    })))));
+   if(merges is { Length: > 0 })sheet.Add(new XElement(S+"mergeCells",new XAttribute("count",merges.Length),merges.Select(r=>new XElement(S+"mergeCell",new XAttribute("ref",r)))));
    Add("xl/worksheets/sheet1.xml",sheet.ToString(SaveOptions.DisableFormatting));
   }stream.Position=0;return stream;
  }

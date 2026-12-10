@@ -27,13 +27,34 @@ public sealed class FinanceFileParser
         var result=new ParsedFinanceFile();
         try
         {
-            if(Path.GetExtension(fileName).ToLowerInvariant()!=".xlsx")throw new InvalidDataException("Profile requires native XLSX.");
+            var extension=Path.GetExtension(fileName).ToLowerInvariant();
+            if(extension!=".xlsx" && (!FinanceWorkbookFormats.IsCurrent(p) || !FinanceSourcePolicy.IsExactMonth(policy)))throw new InvalidDataException("New formats require an exact R1 month.");
             if(policy.MaxRows<1||policy.MaxRows>FinanceSourceProfiles.MaxRows||policy.EndExclusive<=policy.Start
                 ||policy.PeriodMode is not ("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException("Invalid parsing policy.");
             if(p.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode && !FinanceSourcePolicy.IsExactMonth(policy))
             {result.Issues.Add(new("ERROR","PERIOD_POLICY_UNSUPPORTED",null,"RA V3 requires an exact calendar month."));return result;}
-            var book=FinanceXlsxReader.Read(stream,p,ct);
+            FinanceWorkbook book;
+            if(extension==".csv")
+            {
+                p=p with { Sheet="CSV", HeaderStart=1, HeaderEnd=1, DataStart=2, Fields=p.Fields.Select(f=>f with { HeaderColumn=f.Column }).ToArray() };
+                book=FinanceWorkbookFormats.ReadCsv(stream,p,ct);
+            }
+            else
+            {
+                using var converted=FinanceWorkbookFormats.PrepareExcel(stream,extension,ct);
+                book=FinanceXlsxReader.Read(converted??stream,p,ct,out var resolved);
+                p=resolved;
+            }
+            var manual=FinanceWorkbookFormats.IsCurrent(p) && FinanceSourceProfiles.IsManualSheet(p,p.Sheet);
+            if(manual && (extension!=".xlsx" || !FinanceSourcePolicy.IsExactMonth(policy))) {result.Issues.Add(new("ERROR","PERIOD_POLICY_UNSUPPORTED",null,"Manual input requires an exact calendar month."));return result;}
             if(!CheckHeaders(book,p,result))return result;
+            var sprPaste=p.Sheet is FinanceSourceProfiles.SprCompactManualSheet or FinanceSourceProfiles.SprLegacyManualSheet;
+            if(manual)result.Issues.Add(new("WARNING","MANUAL_INPUT_RECONCILE",null,"Manual input: compare all rows and amounts to the original source report before confirmation."));
+            if(p.Sheet==FinanceSourceProfiles.SupplierCompactSheet && book.Rows.TryGetValue(16,out var separator)
+                && separator.Values.Any(c=>!string.IsNullOrWhiteSpace(c.Value)||c.Raw.Formula is not null))
+            {result.Issues.Add(new("ERROR","SUPPLIER_SEPARATOR_NOT_EMPTY",null,"Expected empty row 16; do not silently skip data.",16,book.SheetName));return result;}
+            var subtotalLabel=p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"?p.Fields.Single(f=>f.Property=="InvoiceAmount").Column:0;
+            var subtotalAmounts=p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"?p.Fields.Where(f=>f.Property is "PaymentAmount" or "FunctionalAmount" or "DiscountAmount").Select(f=>f.Column).ToArray():Array.Empty<int>();
             var seen=new Dictionary<string,int>(StringComparer.Ordinal);var ended=false;var literals=0;var subtotals=0;
             foreach(var (record,cells) in book.Rows.Where(x=>x.Key>=p.DataStart))
             {
@@ -43,15 +64,16 @@ public sealed class FinanceFileParser
                 string? At(int col)=>cells.TryGetValue(col,out var x)?x.Value?.Trim():null;
                 void Issue(string severity,string code,FinanceField? field,string message)=>result.Issues.Add(new(severity,code,field?.Header,message,record,book.SheetName));
                 // Only this exact Oracle subtotal/footer structure is skipped as a transaction.
-                if(p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&At(17)=="Subtotal :"
-                    &&cells.All(x=> x.Key is 17 or 18 or 19 or 20 || string.IsNullOrWhiteSpace(x.Value.Value)&&x.Value.Raw.Formula is null)
-                    &&new[]{18,19,20}.All(c=>cells.TryGetValue(c,out var v)&&v.Raw.Formula is null&&v.Type=="n"&&TryExactDecimal(v.Value,out _)))
+                if((!manual||sprPaste)&&p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&At(subtotalLabel)=="Subtotal :"
+                    &&cells[subtotalLabel].Raw.Formula is null
+                    &&cells.All(x=> x.Key==subtotalLabel || subtotalAmounts.Contains(x.Key) || string.IsNullOrWhiteSpace(x.Value.Value)&&x.Value.Raw.Formula is null)
+                    &&subtotalAmounts.All(c=>cells.TryGetValue(c,out var v)&&v.Raw.Formula is null&&v.Type=="n"&&TryExactDecimal(v.Value,out _)))
                 {
                     result.Rows.Add(new(record,book.SheetName,raw,"SUBTOTAL",null));subtotals++;
                     if(ended)Issue("ERROR","DATA_AFTER_FOOTER",null,"Có dòng sau End of Report.");
                     continue;
                 }
-                if(p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&At(1)=="End of Report"
+                if((!manual||sprPaste)&&p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&At(1)=="End of Report"
                     &&cells.All(x=>x.Key==1 || string.IsNullOrWhiteSpace(x.Value.Value)&&x.Value.Raw.Formula is null)
                     &&cells[1].Raw.Formula is null)
                 {
@@ -61,7 +83,15 @@ public sealed class FinanceFileParser
                 if(result.DataRows>=policy.MaxRows){result.Issues.Add(new("ERROR","ROW_LIMIT",null,"Vượt giới hạn dòng; không được xác nhận kết quả đang đọc dở."));break;}
                 var errorsBefore=result.Errors;var values=new Dictionary<string,object?>(StringComparer.Ordinal);
                 if(ended)Issue("ERROR","DATA_AFTER_FOOTER",null,"Có dữ liệu sau End of Report; không tự bỏ dòng.");
-                foreach(var extra in cells.Where(x=>!p.Fields.Any(f=>f.Column==x.Key)&&(!string.IsNullOrWhiteSpace(x.Value.Value)||x.Value.Raw.Formula is not null)))
+                // The approved compact Oracle header is unchanged. In an exact X:Y
+                // data-row merge the physical anchor X carries PayeeName, not Y.
+                // Keep original raw addresses and apply the ordinary field validation.
+                // Unmerged X, competing values in Y, and every other extra cell stay blocked.
+                bool HasContent(int col)=>cells.TryGetValue(col,out var value)
+                    && (!string.IsNullOrWhiteSpace(value.Value)||value.Raw.Formula is not null||value.Type=="e");
+                bool payeeAtX=p.SourceCode=="SUPPLIER_PAYMENT_REGISTER" && p.Sheet==FinanceSourceProfiles.SupplierCompactSheet
+                    && book.SupplierPayeeMergedRows?.Contains(record)==true && HasContent(24) && !HasContent(25);
+                foreach(var extra in cells.Where(x=>!(payeeAtX&&x.Key==24)&&!p.Fields.Any(f=>f.Column==x.Key)&&(!string.IsNullOrWhiteSpace(x.Value.Value)||x.Value.Raw.Formula is not null)))
                 {
                     var severity=extra.Key>p.Width?"WARNING":"ERROR";
                     Issue(severity,"UNMAPPED_CELL",null,$"{extra.Value.Raw.CellReference}: Ô ngoài cột đã định nghĩa được giữ trong dữ liệu gốc. Kiểm tra trước khi xác nhận.");
@@ -69,7 +99,8 @@ public sealed class FinanceFileParser
                 }
                 foreach(var f in p.Fields)
                 {
-                    cells.TryGetValue(f.Column,out var cell);var address=FinanceXlsxReader.Label(f.Column)+record;
+                    var physicalColumn=payeeAtX&&f.Property=="PayeeName"?24:f.Column;
+                    cells.TryGetValue(physicalColumn,out var cell);var address=FinanceXlsxReader.Label(physicalColumn)+record;
                     void E(string code,string message)=>Issue("ERROR",code,f,address+": "+message);
                     void W(string code,string message)=>Issue("WARNING",code,f,address+": "+message);
                     var text=cell?.Value;var type=cell?.Type;
@@ -114,11 +145,11 @@ public sealed class FinanceFileParser
                         case FinanceFieldKind.Date:
                             DateOnly date;
                             bool hasTime = false;
-                            if (p.SourceCode == "RECEIPT_APPLICATION" && f.Property == "InvoiceDate"
-                                && TryRaInvoiceDate(text, out var raInvoiceDate))
+                            if ((p.SourceCode == "RECEIPT_APPLICATION" && f.Property == "InvoiceDate" || sprPaste && (type is "s" or "str" or "inlineStr"))
+                                && TryOracleTextDate(text, sprPaste, out var raInvoiceDate))
                             { values[f.Property] = raInvoiceDate; }
                             else if (!TryDate(text,type!,book.Date1904,out date,out hasTime))
-                            { E("INVALID_DATE","Ngày RA chấp nhận dd-MMM-yy tiếng Anh; các nguồn khác giữ quy tắc Date/serial, yyyy-MM-dd, dd/MM/yyyy.");values[f.Property]=null; }
+                            { E("INVALID_DATE","Ngày không hợp lệ; dùng Excel Date, yyyy-MM-dd, dd/MM/yyyy hoặc ngày tiếng Anh của mẫu Oracle được hỗ trợ.");values[f.Property]=null; }
                             else { values[f.Property]=date; if(hasTime)W("DATE_TIME_PART","Nguồn có giờ; cột dữ liệu chuẩn giữ phần ngày."); }
                             break;
                         default:
@@ -152,11 +183,12 @@ public sealed class FinanceFileParser
                 if(seen.TryGetValue(signature,out var previous))Issue("WARNING","DUPLICATE_ROW",null,$"Nội dung chuẩn hóa giống dòng {previous}; vẫn giữ cả hai dòng, không tự khử trùng.");else seen[signature]=record;
                 result.Rows.Add(new(record,book.SheetName,raw,"DATA",result.Errors==errorsBefore?values:null));
             }
-            if(p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&!ended)result.Issues.Add(new("ERROR","FOOTER_MISSING",null,"Thiếu End of Report; kiểm tra file Oracle bị cắt dở."));
-            if(subtotals>0)result.Issues.Add(new("INFO","CONTROL_ROWS_PRESERVED",null,$"Giữ {subtotals} dòng Subtotal và footer trong raw; không ghi chúng vào bảng giao dịch."));
+            if(p.SourceCode=="SUPPLIER_PAYMENT_REGISTER"&&!manual&&!ended)result.Issues.Add(new("ERROR","FOOTER_MISSING",null,"Thiếu End of Report; kiểm tra file Oracle bị cắt dở."));
+            if(subtotals>0)result.Issues.Add(new("INFO","CONTROL_ROWS_SKIPPED",null,$"Đã nhận diện {subtotals} dòng Subtotal; subtotal và footer không được lưu vào database khi xử lý batch mới."));
             if(literals>0)result.Issues.Add(new("INFO","LITERAL_FORMULAS",null,$"Đã đối chiếu {literals} ô công thức chuỗi với giá trị cache; giữ công thức và vị trí gốc."));
         }
         catch(OperationCanceledException){throw;}
+        catch(FinanceFormatException e){result.Issues.Add(new("ERROR",e.Code,null,e.Message));}
         catch(Exception e) when(e is InvalidDataException or XmlException or FormatException or OverflowException or ArgumentOutOfRangeException)
         {result.Issues.Add(new("ERROR","FILE_LAYOUT_INVALID",null,"Không đọc được đúng mẫu XLSX đã cấu hình. Kiểm tra sheet, cấu trúc file, mã hóa/mật khẩu và giới hạn dữ liệu."));}
         if(result.DataRows==0&&result.Errors==0)result.Issues.Add(new("ERROR","EMPTY_DATA_BATCH",null,"File không có giao dịch; không được thay bản đang dùng bằng file rỗng."));
@@ -169,7 +201,8 @@ public sealed class FinanceFileParser
             var texts=new List<string>();
             for(var r=p.HeaderStart;r<=p.HeaderEnd;r++)if(b.Rows.TryGetValue(r,out var row)&&row.TryGetValue(f.HeaderColumn,out var c))
             {if(c.Raw.Formula is not null){result.Issues.Add(new("ERROR","HEADER_FORMULA",f.Header,"Tiêu đề không được dùng công thức."));return false;}if(!string.IsNullOrWhiteSpace(c.Value))texts.Add(c.Value);}
-            if(FinanceXlsxReader.Key(string.Join(" ",texts))!=FinanceXlsxReader.Key(f.Header))result.Issues.Add(new("ERROR","HEADER_MISMATCH",f.Header,$"Cần tiêu đề {f.Header} ở cột {FinanceXlsxReader.Label(f.HeaderColumn)}, hàng {p.HeaderStart}–{p.HeaderEnd}."));
+            var expected=p.Sheet==FinanceSourceProfiles.SupplierCompactSheet?FinanceSourceProfiles.SupplierCompactHeader(f):f.Header;
+            if(FinanceXlsxReader.Key(string.Join(" ",texts))!=FinanceXlsxReader.Key(expected))result.Issues.Add(new("ERROR","HEADER_MISMATCH",f.Header,$"Cần tiêu đề {f.Header} ở cột {FinanceXlsxReader.Label(f.HeaderColumn)}, hàng {p.HeaderStart}–{p.HeaderEnd}."));
         }
         foreach(var (r,row) in b.Rows.Where(x=>x.Key>=p.HeaderStart&&x.Key<=p.HeaderEnd))
             if(row.Any(x=>!p.Fields.Any(f=>f.HeaderColumn==x.Key)&&(!string.IsNullOrWhiteSpace(x.Value.Value)||x.Value.Raw.Formula is not null)))
@@ -199,17 +232,17 @@ public sealed class FinanceFileParser
     }
     // Strictly for the Oracle RA Invoice date (e.g. 07-APR-26).
     // Do not infer locale from Windows system settings or change other Finance sources.
-    private static bool TryRaInvoiceDate(string text,out DateOnly date)
+    private static bool TryOracleTextDate(string text,bool allowOneDigitDay,out DateOnly date)
     {
         date=default;
-        var m=Regex.Match(text.Trim(),@"^([0-9]{2})-([A-Za-z]{3})-([0-9]{2})$");
+        var m=Regex.Match(text.Trim(),allowOneDigitDay?@"^([0-9]{1,2})-([A-Za-z]{3})-([0-9]{2})$":@"^([0-9]{2})-([A-Za-z]{3})-([0-9]{2})$");
         if(!m.Success)return false;
         var month=Array.FindIndex(new[]{"JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"},
             x=>x==m.Groups[2].Value.ToUpperInvariant())+1;
         if(month==0)return false;
         // XXARR019 file uses two-digit 20xx years; reject outside policy coverage later.
         var year=2000+int.Parse(m.Groups[3].Value,Inv);
-        return DateOnly.TryParseExact($"{year:0000}-{month:00}-{m.Groups[1].Value}","yyyy-MM-dd",Inv,DateTimeStyles.None,out date);
+        return DateOnly.TryParseExact($"{year:0000}-{month:00}-{int.Parse(m.Groups[1].Value,Inv):00}","yyyy-MM-dd",Inv,DateTimeStyles.None,out date);
     }
     private static bool TryDate(string text,string type,bool date1904,out DateOnly date,out bool hasTime)
     {

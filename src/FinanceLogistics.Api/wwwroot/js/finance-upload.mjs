@@ -126,7 +126,7 @@ function drawBatch() {
   $('batchSummary').textContent = `Version ${batch.versionNo} · ${batch.originalName} · ${labels[batch.status] || batch.status}${batch.isCurrent ? ' · ACTIVE VERSION' : ''}`;
   $('coverage').textContent = coverageLabel(batch);
   $('counts').textContent = `${batch.totalRows} transactions read · ${batch.errorCount} errors · ${batch.warningCount} warnings · Batch ID ${batch.batchId}`
-    + ' · Raw preview includes subtotal/footer rows when present.' + (batch.jobStatus === 'FAILED' ? ` · Processing incomplete: ${batch.jobErrorCode}. Resolve the technical issue before selecting Retry Validation.` : '');
+    + ' · Raw preview may include control rows in historical batches; new Supplier Payment imports exclude subtotal/footer.' + (batch.jobStatus === 'FAILED' ? ` · Processing incomplete: ${batch.jobErrorCode}. Resolve the technical issue before selecting Retry Validation.` : '');
   $('active').textContent = batch.activeBatchId ? `Batch ID ${batch.activeBatchId}` : 'No confirmed version';
   $('confirmHint').textContent = batch.isCurrent ? 'This is the active version. Upload a revised workbook above if needed.'
     : batch.status === 'COMMITTED' ? 'This historical version can be viewed and downloaded but cannot be reactivated through Confirm Import.'

@@ -68,6 +68,8 @@ await using(var tx=(SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.
             """,tx,("@actor",actor)));
         Task<PoReleaseStorageSnapshot> Read()=>SqlPoReleaseRepository.ReadCurrentAsync(c,tx,p,req);
         var empty=await Read();Check(empty.ActiveBatchId is null&&empty.Sites.Count==0,"empty requirement has no release history");
+        Task<PoReleasedWorkbook> Download(string site)=>SqlPoReleasedDownload.ReadWithinAsync(c,tx,site,p);
+        await Reject(()=>Download("1000"),"HANDOFF_PO_NOT_CONFIRMED","download requires published release");
         async Task<(long Id,IReadOnlyList<PoSiteContent> Content)> Batch(int version,decimal a,decimal? b)
         {
             var id=Convert.ToInt64(await Scalar("""
@@ -95,17 +97,24 @@ await using(var tx=(SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.
             """,tx,("@review",review),("@p",p),("@batch",batch),("@site",content.SiteCode),("@version",version),("@prev",previous),("@profile",content.Profile),("@fingerprintVersion",PoHandoffReconciliation.FingerprintVersion),("@hash",Convert.FromHexString(content.Fingerprint)),("@rows",content.RowCount)));
         var first=await Batch(1,123456789012345.12345m,9m);await Active(first.Id);
         await Reject(()=>Read(),"PO_RELEASE_BOOTSTRAP_REQUIRED","active without release review blocked");
+        await Reject(()=>Download("1000"),"PO_RELEASE_BOOTSTRAP_REQUIRED","download blocks legacy active PO");
         var r1=await Review(first.Id,null,"FIRST_RELEASE");var a1=await Release(r1,first.Id,first.Content[0],1,null);
         await Reject(()=>Read(),"PO_RELEASE_HISTORY_INVALID","partial site history blocked");
         var b1=await Release(r1,first.Id,first.Content[1],1,null);
         var initial=await Read();Check(initial.ActiveBatchId==first.Id&&initial.Sites.Count==2&&initial.Sites[0].ReleaseId==a1&&initial.Sites[1].ReleaseId==b1&&initial.Sites[0].Content.Fingerprint==first.Content[0].Fingerprint,"first release exact SQL content both sites");
+        var downloadA=await Download("1000");var downloadB=await Download("6000");
+        Check(downloadA.Identity.ReleaseId==a1&&downloadB.Identity.ReleaseId==b1&&downloadA.Identity.Fingerprint==first.Content[0].Fingerprint&&downloadB.Identity.Fingerprint==first.Content[1].Fingerprint&&downloadA.File.RowCount==1&&downloadB.File.RowCount==1,"download reads two independent released partitions");
         await Exec("UPDATE src.PoUpdateLine SET ProductLine=N'changed' WHERE BatchId=@batch AND SourceCodeText=N'AGBS';",tx,("@batch",first.Id));
         await Reject(()=>Read(),"PO_RELEASE_STORED_CONTENT_MISMATCH","source typed content tamper detected");
+        await Reject(()=>Download("6000"),"PO_RELEASE_STORED_CONTENT_MISMATCH","download fails closed on release corruption");
         await Exec("UPDATE src.PoUpdateLine SET ProductLine=N'0007' WHERE BatchId=@batch AND SourceCodeText=N'AGBS';",tx,("@batch",first.Id));
         var second=await Batch(2,7m,9m);var r2=await Review(second.Id,first.Id,"REVISION");var a2=await Release(r2,second.Id,second.Content[0],2,a1);await Active(second.Id);
         var revision=await Read();Check(revision.Sites[0].ReleaseId==a2&&revision.Sites[0].SiteVersion==2&&revision.Sites[1].ReleaseId==b1&&revision.Sites[1].SourceBatchId==first.Id,"revision retains unaffected historical source batch");
+        var revisedDownload=await Download("1000");var retainedDownload=await Download("6000");
+        Check(revisedDownload.Identity.ReleaseId==a2&&revisedDownload.Identity.Version==2&&retainedDownload.Identity==downloadB.Identity,"download revision preserves unaffected identity");
         var third=await Batch(3,7m,9m);await Review(third.Id,second.Id,"NO_CHANGE");await Active(third.Id);
         var unchanged=await Read();Check(unchanged.ActiveBatchId==third.Id&&unchanged.Sites[0].ReleaseId==a2&&unchanged.Sites[1].ReleaseId==b1,"no change retains release IDs with new active batch");
+        Check((await Download("1000")).Identity==revisedDownload.Identity&&(await Download("6000")).Identity==retainedDownload.Identity,"download no-change retains identities");
         await Active(second.Id);
         await Reject(()=>Read(),"PO_RELEASE_HISTORY_INVALID","older active review blocked even with equal content");
         await Active(third.Id);
@@ -116,6 +125,7 @@ await using(var tx=(SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.
         await Reject(()=>Read(),"PO_RELEASE_HISTORY_INVALID","active batch without matching review blocked");
         var r4=await Review(fourth.Id,third.Id,"REVISION");var b2=await Release(r4,fourth.Id,fourth.Content[1],2,b1);
         var gone=await Read();Check(gone.Sites[0].ReleaseId==a2&&gone.Sites[1].ReleaseId==b2&&gone.Sites[1].Content.RowCount==0,"empty site revision verified without binding");
+        await Reject(()=>Download("6000"),"HANDOFF_NO_SITE_ROWS","empty site download blocked");
         try{await SqlPoReleaseRepository.ReadCurrentAsync(c,tx,p,req,new CancellationToken(true));Check(false,"cancellation honored");}catch(OperationCanceledException){Check(true,"cancellation honored");}
     }
     finally{await tx.RollbackAsync();}

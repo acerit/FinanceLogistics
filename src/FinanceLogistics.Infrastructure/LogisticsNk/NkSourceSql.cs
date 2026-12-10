@@ -19,6 +19,7 @@ internal static class NkSourceSql
               AND EXISTS(SELECT 1 FROM sec.AppUser u WHERE u.UserId=@actor AND u.IsActive=1 AND (
                 EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode='FINANCE')
                 OR (EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode='LOGISTICS')
+                    AND (SELECT COUNT(*) FROM sec.UserSite us WHERE us.UserId=u.UserId)=1
                     AND NOT EXISTS(SELECT 1 FROM cfg.ScopeSite ss WHERE ss.ScopeCode=@scope AND NOT EXISTS(
                         SELECT 1 FROM sec.UserSite us WHERE us.UserId=u.UserId AND us.SiteCode=ss.SiteCode)))
               ));
@@ -27,8 +28,8 @@ internal static class NkSourceSql
             throw new PoImportFault(403,"NK_SOURCE_FORBIDDEN","Nguồn/site không hoạt động hoặc tài khoản không có quyền nghiệp vụ trên site này.");
     }
 }
-public sealed class NkImportFactory(PoDatabase database,LocalPoFileStorage files) : INkImportFactory
+public sealed class NkImportFactory(PoDatabase database,LocalPoFileStorage files, INkWorkbookVerifier? workbookVerifier=null) : INkImportFactory
 {
     INkSourceImportService INkImportFactory.For(string sourceCode)=>For(sourceCode);
-    public SqlNkImportService For(string sourceCode)=>new(database,files,NkSourceProfiles.Get(sourceCode));
+    public SqlNkImportService For(string sourceCode)=>new(database,files,NkSourceProfiles.Get(sourceCode),workbookVerifier);
 }

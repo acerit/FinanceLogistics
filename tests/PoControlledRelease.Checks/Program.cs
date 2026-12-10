@@ -84,9 +84,22 @@ if(args.Length==0)
     await Reject(()=>Controller(true,sessionPresent:false).ReleaseReview(71,default),"SESSION_EXPIRED","missing session blocked");
     await Reject(()=>new SqlPoConfirmationStore().ConfirmAtomicallyAsync(new(71,7,new byte[8],true,Guid.NewGuid()),default),"PO_RELEASE_REVIEW_REQUIRED","legacy application store blocked");
     var nkStore=Proxy.Make<IIdentityStore>((method,arguments)=>method.Name=="SourcesAsync"?Task.FromResult(new[]{new SourceAccess("NK_1000","SITE_1000",AccessRules.Logistics,["1000"],true)}):throw new NotSupportedException(method.Name));
-    var handoff=new PoHandoffController(nkStore,new PoDatabase("invalid test connection"),new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>{{"PoHandoff:DownloadEnabled","true"}}).Build(),NullLogger<PoHandoffController>.Instance);
-    var http=new DefaultHttpContext();http.Items[CurrentUser.ItemKey]=new UserProfile("7","synthetic",null,"Synthetic",[AccessRules.Finance],["1000","6000"],["sources.read"]);handoff.ControllerContext=new ControllerContext{HttpContext=http};
-    await Reject(()=>handoff.Download("NK_1000",1,default),"HANDOFF_DISABLED","legacy download hard gate even with flag enabled");
+    // FT02C.2 enables the route only when explicitly configured. Offline checks must
+    // exercise pre-SQL rejection; the positive release path uses a synthetic reader
+    // in PoHandoffDownload.Checks (no real database or production key ring).
+    PoHandoffController Handoff(bool enabled, string role, string[] sites)
+    {
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string,string?>
+            {{"PoHandoff:DownloadEnabled",enabled.ToString()}}).Build();
+        var controller = new PoHandoffController(nkStore,new PoDatabase("invalid test connection"),config,NullLogger<PoHandoffController>.Instance);
+        var http = new DefaultHttpContext();
+        http.Items[CurrentUser.ItemKey] = new UserProfile("7","synthetic",null,"Synthetic",[role],sites,["sources.read"]);
+        controller.ControllerContext = new ControllerContext{HttpContext=http};
+        return controller;
+    }
+    await Reject(()=>Handoff(false,AccessRules.Finance,["1000","6000"]).Download("NK_1000",1,default),"HANDOFF_DISABLED","download flag off blocks before SQL");
+    await Reject(()=>Handoff(true,AccessRules.Finance,["1000","6000"]).Download("NK_1000",0,default),"HANDOFF_PERIOD_NOT_FOUND","enabled download rejects invalid period before SQL");
+    await Reject(()=>Handoff(true,AccessRules.Logistics,["6000"]).Download("NK_1000",1,default),"SOURCE_FORBIDDEN","enabled download rejects cross-site access before SQL");
     Console.WriteLine($"Completed {count} controlled Finance review offline checks.");
     return;
 }
@@ -226,6 +239,12 @@ await using(var tx=(SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.
         await Exec("SET XACT_ABORT ON;",tx);
         var final=await Publish(await Preview(fourth.Id),revisionAck);
         Check(final.Sites[0].Version==3&&final.Sites[1].Version==2&&await Audits()==4,"successful retry after rolled-back failures");
+        var olderPending=await Batch(5,12m,13m);var pendingReview=await Preview(olderPending.Id);
+        var newerPending=await Batch(6,14m,15m);
+        await Reject(()=>Preview(olderPending.Id),"PO_RELEASE_NEWER_UPLOAD_EXISTS","older READY review rejected after a new upload");
+        await Reject(()=>Publish(pendingReview,revisionAck),"PO_RELEASE_NEWER_UPLOAD_EXISTS","older issued review rejected after a new upload");
+        Check(await Reviews()==4&&await Releases()==5&&await Audits()==4&&await Revision()==initialRevision+4,"newer pending upload does not publish or supersede active release");
+        Check((await Preview(newerPending.Id)).Review.CandidateBatchId==newerPending.Id,"newest candidate remains reviewable");
         try{await SqlPoControlledRelease.PreviewWithinAsync(c,tx,p,req,fourth.Id,actor,new CancellationToken(true));Check(false,"cancelled review blocked");}catch(OperationCanceledException){Check(true,"cancelled review blocked");}
     }
     finally {await tx.RollbackAsync();}

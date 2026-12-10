@@ -1,3 +1,4 @@
+using System.Data;
 using Microsoft.Data.SqlClient;
 using FinanceLogistics.Application.Imports;
 using FinanceLogistics.Domain.Imports;
@@ -12,8 +13,9 @@ public sealed partial class SqlNkImportService
         if(command.BatchId<=0||command.CurrentActorId<=0||command.ExpectedRequirementRowVersion.Length!=8)
             throw new PoImportFault(400,"INVALID_CONFIRM","Thiếu batch, người xác nhận hoặc rowversion.");
         await using var c = await database.OpenAsync(ct);
+        await NkControlledBinding.SetupAsync(c,ct);
         var initial = await BatchAsync(c, command.BatchId, ct);
-        await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
+        await using var tx = (SqlTransaction)await c.BeginTransactionAsync(IsolationLevel.Serializable,ct);
         var req = await LockRequirementAsync(c, tx, initial.Long("RequirementId"), initial.Int("PeriodId"), ct);
         await NkSourceSql.RequireSourceAsync(c, tx, command.CurrentActorId, definition.SourceCode, ct);
         await using var read = c.Command($"""
@@ -42,6 +44,14 @@ public sealed partial class SqlNkImportService
         }
         if (batch.Int("TypedRows") != batch.Int("TotalRows") || batch.Int("PersistedErrors") != 0)
             throw new PoImportFault(409, "VALIDATION_INCONSISTENT", "Kết quả kiểm tra không khớp các dòng đã lưu; cần kiểm tra job.");
+        await using (var latest = c.Command("SELECT TOP(1) BatchId FROM ingest.ImportBatch WITH(UPDLOCK,HOLDLOCK) WHERE RequirementId=@req ORDER BY VersionNo DESC;",tx,("@req",req.Long("RequirementId"))))
+            if(await latest.ExecuteScalarAsync(ct) is not long latestId || latestId!=command.BatchId)
+                throw new PoImportFault(409,"NK_NEWER_UPLOAD_EXISTS","A newer Logistics upload exists. Review it first.");
+        await using (var job = c.Command("SELECT Status FROM ops.ProcessingJob WITH(HOLDLOCK) WHERE JobType='NK_VALIDATE' AND IdempotencyKey=CONCAT('nk-validate:',@batch);",tx,("@batch",command.BatchId)))
+            if(!string.Equals(await job.ExecuteScalarAsync(ct) as string,"SUCCEEDED",StringComparison.Ordinal))
+                throw new PoImportFault(409,"NK_VALIDATION_NOT_SUCCEEDED","Validation job has not succeeded.");
+        var profile=NkSourcePolicy.ProfileFromFrozen(definition.SourceCode,batch.Text("ParsingOptionsJson"));
+        await NkControlledBinding.RequireConfirmBindingAsync(c,tx,command.BatchId,req.Long("RequirementId"),req.Int("PeriodId"),profile,batch.Text("ParsingOptionsJson"),batch.Int("TotalRows"),ct);
         await using var update = c.Command("""
             UPDATE ingest.ImportBatch SET Status='COMMITTED',CommittedByUserId=@actor,CommittedAtUtc=SYSUTCDATETIME()
             WHERE BatchId=@batch AND Status='READY';

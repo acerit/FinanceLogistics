@@ -46,7 +46,7 @@ public static class AccessRules
             return false;
         if (!user.Permissions.Contains($"sources.{operation}")) return false;
         if (user.Roles.Contains(Finance)) return true;
-        return user.Roles.Contains(Logistics) && source.OwnerRole == Logistics
+        return user.Roles.Contains(Logistics) && user.Sites.Length == 1 && source.OwnerRole == Logistics
             && source.Sites.All(s => user.Sites.Contains(s));
     }
 }

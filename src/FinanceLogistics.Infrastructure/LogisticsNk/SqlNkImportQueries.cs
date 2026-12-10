@@ -57,14 +57,17 @@ public sealed partial class SqlNkImportService
         var req = await RequirementAsync(c, requirementId, ct);
         await using var cmd = c.Command("""
             SELECT b.BatchId,b.VersionNo,b.Status,b.UploadedAtUtc,b.TotalRows,b.ErrorCount,b.WarningCount,f.OriginalName,
+                   COALESCE(NULLIF(u.Upn,N''),NULLIF(da.SamAccountName,N''),NULLIF(u.DisplayName,N'')) AS UploadedBy,
                    COUNT(*) OVER() AS Total
             FROM ingest.ImportBatch b JOIN ingest.StoredFile f ON f.FileId=b.FileId
+            LEFT JOIN sec.AppUser u ON u.UserId=b.UploadedByUserId
+            LEFT JOIN sec.DirectoryAccount da ON da.UserId=b.UploadedByUserId
             WHERE b.RequirementId=@id ORDER BY b.VersionNo DESC OFFSET @offset ROWS FETCH NEXT 50 ROWS ONLY;
             """, null, ("@id", requirementId), ("@offset", offset));
         var rows = await cmd.RowsAsync(ct);
         return new(page, PageSize, rows.FirstOrDefault()?.Int("Total") ?? 0, rows.Select(b => new PoHistoryDto(
             PoProfile.Id(b.Long("BatchId")), b.Int("VersionNo"), b.Text("Status"), b.Text("OriginalName"), PoProfile.Utc(b.Date("UploadedAtUtc")),
-            req["ActiveBatchId"] is long active && active == b.Long("BatchId"), b.Int("TotalRows"), b.Int("ErrorCount"), b.Int("WarningCount"))).ToArray());
+            req["ActiveBatchId"] is long active && active == b.Long("BatchId"), b.Int("TotalRows"), b.Int("ErrorCount"), b.Int("WarningCount"), b.Maybe("UploadedBy"))).ToArray());
     }
     public async Task<PoPage<NkPreviewRowDto>> RowsAsync(long batchId,int page,CancellationToken ct)
     {
@@ -103,7 +106,7 @@ public sealed partial class SqlNkImportService
         await using var cmd = c.Command("""
             SELECT i.Severity,i.IssueCode,i.ColumnName,i.Message,rr.RecordNumber,rr.SheetName,COUNT(*) OVER() AS Total
             FROM ingest.ImportIssue i LEFT JOIN ingest.RawRow rr ON rr.RawRowId=i.RawRowId AND rr.BatchId=i.BatchId
-            WHERE i.BatchId=@id AND (@code IS NULL OR i.IssueCode=@code) ORDER BY i.IssueId OFFSET @offset ROWS FETCH NEXT 50 ROWS ONLY;
+            WHERE i.BatchId=@id AND (@code IS NULL OR i.IssueCode=@code) ORDER BY CASE i.Severity WHEN 'ERROR' THEN 0 WHEN 'WARNING' THEN 1 ELSE 2 END, i.IssueId OFFSET @offset ROWS FETCH NEXT 50 ROWS ONLY;
             """, null, ("@id", batchId), ("@offset", offset), ("@code", issueCode));
         var rows = await cmd.RowsAsync(ct);
         return new(page, PageSize, rows.FirstOrDefault()?.Int("Total") ?? 0, rows.Select(r => new PoIssueDto(
@@ -123,12 +126,13 @@ public sealed partial class SqlNkImportService
     {
         await using var c = await database.OpenAsync(ct);
         var b = await BatchAsync(c, batchId, ct);
-        try { return new(await files.OpenReadAsync(b.Text("StorageKey"), ct), b.Text("OriginalName"), b.Text("MediaType")); }
+        try { return new(await files.OpenReadAsync(b.Text("StorageKey"), ct), b.Text("OriginalName"), b.Text("MediaType"), b.Bytes("Sha256")); }
         catch (FileNotFoundException) { throw new PoImportFault(409, "SOURCE_FILE_MISSING", "File gốc không còn trong kho; cần kiểm tra backup/kho file."); }
     }
     public async Task RetryValidationAsync(long batchId, long actorId, Guid correlationId, CancellationToken ct)
     {
         await using var c = await database.OpenAsync(ct);
+        await NkControlledBinding.SetupAsync(c,ct);
         await BatchAsync(c, batchId, ct);
         await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
         await NkSourceSql.RequireSourceAsync(c, tx, actorId, definition.SourceCode, ct);

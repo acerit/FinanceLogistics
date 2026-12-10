@@ -8,7 +8,8 @@ using FinanceLogistics.Application.Imports;
 namespace FinanceLogistics.Infrastructure.FinanceSources;
 
 internal sealed record FinanceCell(PoCellDto Raw, string? EffectiveFormula, bool FormulaSupported, string? Value, string Type);
-internal sealed record FinanceWorkbook(bool Date1904, SortedDictionary<int, Dictionary<int, FinanceCell>> Rows, string SheetName);
+internal sealed record FinanceWorkbook(bool Date1904, SortedDictionary<int, Dictionary<int, FinanceCell>> Rows, string SheetName,
+    HashSet<int>? SupplierPayeeMergedRows = null);
 
 // Reads XLSX values and formula caches only. Never runs Excel, macros, external links or formulas.
 internal static class FinanceXlsxReader
@@ -50,8 +51,9 @@ internal static class FinanceXlsxReader
         var col=0;foreach(var ch in m.Groups[1].Value)col=col*26+ch-'A'+1;
         if(col>100)throw new InvalidDataException("Column limit 100.");return col;
     }
-    public static FinanceWorkbook Read(Stream input,FinanceSourceProfile profile,CancellationToken ct)
+    public static FinanceWorkbook Read(Stream input,FinanceSourceProfile profile,CancellationToken ct,out FinanceSourceProfile actualProfile)
     {
+        actualProfile=profile;
         if(!input.CanSeek||input.Length<8)throw new InvalidDataException("Invalid XLSX stream.");
         input.Position=0;var signature=new byte[4];input.ReadExactly(signature);input.Position=0;
         if(!signature.SequenceEqual(new byte[]{0x50,0x4B,3,4}))throw new InvalidDataException("XLSX signature mismatch; no renamed/encrypted files.");
@@ -62,9 +64,15 @@ internal static class FinanceXlsxReader
         if(sheets.Length!=1 || (string?)sheets[0].Attribute("state") is not (null or "visible"))
             throw new InvalidDataException("Expected exactly one visible worksheet.");
         var actualSheet=(string?)sheets[0].Attribute("name")??"";
+        var manual=FinanceWorkbookFormats.IsCurrent(profile) && FinanceSourceProfiles.IsManualSheet(profile,actualSheet);
+        if(manual) profile=actualSheet==FinanceSourceProfiles.SprCompactManualSheet?FinanceSourceProfiles.SupplierPasteInput(profile,false):
+            actualSheet==FinanceSourceProfiles.SprLegacyManualSheet?FinanceSourceProfiles.SupplierPasteInput(profile,true):FinanceSourceProfiles.ManualInput(profile);
+        else if(profile.SourceCode=="SUPPLIER_PAYMENT_REGISTER" && actualSheet==FinanceSourceProfiles.SupplierCompactSheet)
+            profile=FinanceSourceProfiles.SupplierCompact(profile);
+        actualProfile=profile;
         // V2 accepts the company's year-based tab names without recompilation in 2027+.
         // Only the exact 6/7-column header layout is authoritative; other sources stay strict.
-        var dynamicSheet=profile.Code is "EX_USD_WORKBOOK_V2" or "EX_VND_WORKBOOK_V2";
+        var dynamicSheet=!manual && (profile.Code is "EX_USD_WORKBOOK_V2" or "EX_VND_WORKBOOK_V2");
         var currency=profile.SourceCode=="EX_USD"?"USD":"VND";
         if(!dynamicSheet && actualSheet!=profile.Sheet || dynamicSheet &&
             !Regex.IsMatch(actualSheet,@"^20[0-9]{2} "+currency+"$",RegexOptions.CultureInvariant))
@@ -128,6 +136,36 @@ internal static class FinanceXlsxReader
             }
             rows.Add(r,cells);
         }
-        return new(epoch is "1" or "true",rows,actualSheet);
+        // Oracle compact: the Payee Name header is Y15, but data can be anchored
+        // at X in a horizontal X:Y merge. Do not expand or propagate merged values.
+        // Only record exact, non-overlapping same-row X:Y merges on this profile.
+        HashSet<int>? supplierPayeeMergedRows = null;
+        if(profile.SourceCode=="SUPPLIER_PAYMENT_REGISTER" && actualSheet==FinanceSourceProfiles.SupplierCompactSheet)
+        {
+            supplierPayeeMergedRows=new();
+            var overlaps=new int[1048578];
+            var mergeCount=0;
+            foreach(var merge in sheet.Root?.Element(S+"mergeCells")?.Elements(S+"mergeCell")??[])
+            {
+                ct.ThrowIfCancellationRequested();
+                if(++mergeCount>120000)throw new InvalidDataException("Merge range limit.");
+                var match=Regex.Match((string?)merge.Attribute("ref")??"", @"^([A-Z]{1,3})([1-9][0-9]{0,6}):([A-Z]{1,3})([1-9][0-9]{0,6})$");
+                if(!match.Success)throw new InvalidDataException("Invalid merge range.");
+                static int MergeColumn(string label){int col=0;foreach(var ch in label)col=col*26+ch-'A'+1;return col;}
+                var left=MergeColumn(match.Groups[1].Value);var right=MergeColumn(match.Groups[3].Value);
+                var first=int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);var last=int.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture);
+                if(left>right||right>16384||first>last||last>1048576)throw new InvalidDataException("Invalid merge coordinates.");
+                if(right<24||left>25||last<profile.DataStart)continue;
+                overlaps[Math.Max(first,profile.DataStart)]++;overlaps[last+1]--;
+                if(left==24&&right==25&&first==last&&first>=profile.DataStart)supplierPayeeMergedRows.Add(first);
+            }
+            int count=0;
+            for(int r=profile.DataStart;r<overlaps.Length;r++)
+            {
+                count+=overlaps[r];
+                if(count!=1)supplierPayeeMergedRows.Remove(r);
+            }
+        }
+        return new(epoch is "1" or "true",rows,actualSheet,supplierPayeeMergedRows);
     }
 }

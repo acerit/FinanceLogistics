@@ -29,6 +29,21 @@ public sealed class FinanceImportsController(IFinanceImportFactory factory,IIden
     public async Task<IActionResult> Templates(CancellationToken ct)
     { await RequireAsync("read", ct); return Ok(await Imports.TemplatesAsync(ct)); }
 
+    [HttpGet("templates/{templateVersionId:long}/file")]
+    public async Task<IActionResult> TemplateFile(long templateVersionId,CancellationToken ct,[FromQuery] string? layout=null)
+    {
+        await RequireAsync("read",ct);
+        var t=(await Imports.TemplatesAsync(ct)).SingleOrDefault(x=>x.TemplateVersionId==templateVersionId.ToString(CultureInfo.InvariantCulture) && x.VersionNo==990001)
+            ?? throw new PoImportFault(404,"TEMPLATE_NOT_FOUND","Current template not found.");
+        var profile=FinanceLogistics.Infrastructure.FinanceSources.FinanceSourceProfiles.Get(SourceCode,t.Profile);
+        if(layout is not (null or "compact" or "legacy") || layout is not null && SourceCode!="SUPPLIER_PAYMENT_REGISTER")
+            throw new PoImportFault(400,"TEMPLATE_LAYOUT_INVALID","Choose a supported template layout.");
+        var p=SourceCode=="SUPPLIER_PAYMENT_REGISTER"?FinanceLogistics.Infrastructure.FinanceSources.FinanceSourceProfiles.SupplierPasteInput(profile,layout=="legacy"):
+            FinanceLogistics.Infrastructure.FinanceSources.FinanceSourceProfiles.ManualInput(profile);
+        var headers=Enumerable.Range(1,p.Width).Select(c=>(c,p.Fields.SingleOrDefault(f=>f.Column==c)?.Header??""));
+        return File(FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build(p.Sheet,headers),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",SourceCode+".xlsx");
+    }
+
     [HttpPost("requirements/{requirementId:long}/uploads")]
     [RequestSizeLimit(11 * 1024 * 1024)]
     [RequestFormLimits(MultipartBodyLengthLimit = 11 * 1024 * 1024)]
@@ -56,6 +71,18 @@ public sealed class FinanceImportsController(IFinanceImportFactory factory,IIden
     [HttpGet("batches/{batchId:long}/issues/summary")]
     public async Task<IActionResult> IssueSummary(long batchId,CancellationToken ct)
     {await RequireAsync("read",ct);return Ok(await Imports.IssueSummaryAsync(batchId,ct));}
+    [HttpGet("batches/{batchId:long}/review-workbook")]
+    public async Task<IActionResult> ReviewWorkbook(long batchId,CancellationToken ct)
+    {
+        await RequireAsync("read",ct);
+        var bytes=await FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.CreateAsync(
+            ()=>Imports.GetBatchAsync(batchId,ct),()=>Imports.OpenOriginalAsync(batchId,ct),
+            page=>Imports.IssuesAsync(batchId,page,ct),page=>Imports.RowsAsync(batchId,page,ct),
+            row=>new FinanceLogistics.Api.Assets.HighlightedReviewWorkbook.ReviewRow(row.RecordNumber,row.SheetName,row.RawCells),false,ct);
+        Response.Headers.CacheControl="private, no-store";
+        Response.Headers["X-Content-Type-Options"]="nosniff";
+        return File(bytes,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",$"review_{batchId}.xlsx");
+    }
     [HttpGet("batches/{batchId:long}/original")]
     public async Task<IActionResult> Original(long batchId, CancellationToken ct)
     {

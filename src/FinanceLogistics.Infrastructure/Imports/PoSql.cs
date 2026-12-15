@@ -73,7 +73,7 @@ internal static class PoSql
                        WHERE ss.ScopeCode=sc.ScopeCode AND si.IsActive=1);
             """, tx);
         if (Convert.ToInt32(await source.ExecuteScalarAsync(ct)) != 1)
-            throw new PoImportFault(403, "SOURCE_DISABLED", "Nguồn PO_UPDATED không hoạt động.");
+            throw new PoImportFault(403, "SOURCE_DISABLED", "Nguồn PO_IMPORT không hoạt động.");
     }
     public static async Task AuditAsync(SqlConnection c, SqlTransaction tx, long? actor,
         string action, long entityId, Guid correlationId, object? before, object after, CancellationToken ct)

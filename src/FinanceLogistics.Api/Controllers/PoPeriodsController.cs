@@ -39,8 +39,8 @@ public sealed class PoPeriodsController(IPoPeriodReader reader, IIdentityStore i
         var source = (await identityStore.SourcesAsync(ct)).SingleOrDefault(x =>
             x.SourceCode == "PO_UPDATED" && x.ScopeCode == "FINANCE_SHARED");
         if (source is null)
-            throw new IdentityFault(404, "SOURCE_NOT_FOUND", "Chưa cấu hình nguồn PO_UPDATED.");
+            throw new IdentityFault(404, "SOURCE_NOT_FOUND", "Chưa cấu hình nguồn PO_IMPORT.");
         if (!AccessRules.CanAccessSource(CurrentUser.Get(HttpContext), source, "read"))
-            throw new IdentityFault(403, "SOURCE_FORBIDDEN", "Bạn không có quyền xem nguồn PO_UPDATED.");
+            throw new IdentityFault(403, "SOURCE_FORBIDDEN", "Bạn không có quyền xem nguồn PO_IMPORT.");
     }
 }

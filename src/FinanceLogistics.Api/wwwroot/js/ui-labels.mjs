@@ -1,6 +1,6 @@
 
 export const SOURCE_LABELS = Object.freeze({
-    PO_UPDATED: 'PO Updated',
+    PO_UPDATED: 'PO_IMPORT',
     AP_REPORT: 'AP Report',
     SUPPLIER_PAYMENT_REGISTER: 'Supplier Payment Register',
     EX_VND: 'Payment VND',

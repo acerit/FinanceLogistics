@@ -228,7 +228,7 @@ $('original').addEventListener('click', () => action(async () => {
 }));
 $('templateDownload').addEventListener('click', () => {
   const template = selectedTemplate();
-  if (templatePresentation(template).allowCsvDownload) saveBlob(new Blob(['\uFEFF' + template.headers.join(',') + '\r\n'], { type: 'text/csv;charset=utf-8' }), 'PO_UPDATED_Template_DEV.csv');
+  if (templatePresentation(template).allowCsvDownload) saveBlob(new Blob(['\uFEFF' + template.headers.join(',') + '\r\n'], { type: 'text/csv;charset=utf-8' }), 'PO_IMPORT_Template_DEV.csv');
 });
 $('refresh').addEventListener('click', () => { if (batch) action(() => showBatch(batch.batchId)); });
 $('historyRefresh').addEventListener('click', () => action(history));

@@ -14,7 +14,7 @@ IF NOT EXISTS(SELECT 1 FROM cfg.ScopeSite WHERE ScopeCode='SITE_1000' AND SiteCo
 IF NOT EXISTS(SELECT 1 FROM cfg.DataScope WHERE ScopeCode='SITE_6000') INSERT cfg.DataScope(ScopeCode,ScopeName) VALUES('SITE_6000',N'SITE_6000');
 IF NOT EXISTS(SELECT 1 FROM cfg.ScopeSite WHERE ScopeCode='SITE_6000' AND SiteCode=N'6000') INSERT cfg.ScopeSite VALUES('SITE_6000',N'6000');
 IF EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='PO_UPDATED' AND OwnerRoleCode<>'FINANCE') THROW 51000,'Existing source ownership differs; review before installing.',1;
-IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='PO_UPDATED') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode) VALUES('PO_UPDATED',N'PO_UPDATED','FINANCE');
+IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='PO_UPDATED') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode) VALUES('PO_UPDATED',N'PO_IMPORT','FINANCE');
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceScope WHERE SourceCode='PO_UPDATED' AND ScopeCode='FINANCE_SHARED') INSERT cfg.SourceScope VALUES('PO_UPDATED','FINANCE_SHARED');
 IF EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='AP_REPORT' AND OwnerRoleCode<>'FINANCE') THROW 51000,'Existing source ownership differs; review before installing.',1;
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='AP_REPORT') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode) VALUES('AP_REPORT',N'AP_REPORT','FINANCE');

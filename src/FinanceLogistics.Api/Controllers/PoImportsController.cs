@@ -28,7 +28,7 @@ public sealed class PoImportsController(IPoImportService imports, SqlPoControlle
         await RequireAsync("read",ct);
         var t=(await imports.TemplatesAsync(ct)).SingleOrDefault(x=>x.TemplateVersionId==templateVersionId.ToString(CultureInfo.InvariantCulture) && x.VersionNo==990001 && x.Profile==FinanceLogistics.Infrastructure.Imports.PoProfile.FinanceProductLineCode)
             ?? throw new PoImportFault(404,"TEMPLATE_NOT_FOUND","Current PO template not found.");
-        return File(FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build("PO update",FinanceLogistics.Infrastructure.Imports.PoProfile.HeadersFor(t.Profile).Select((h,i)=>(i+1,h))),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","PO_Updated.xlsx");
+        return File(FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build("PO update",FinanceLogistics.Infrastructure.Imports.PoProfile.HeadersFor(t.Profile).Select((h,i)=>(i+1,h))),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","PO_IMPORT.xlsx");
     }
     [HttpPost("requirements/{requirementId:long}/uploads")]
     [RequestSizeLimit(11 * 1024 * 1024)]
@@ -125,7 +125,7 @@ public sealed class PoImportsController(IPoImportService imports, SqlPoControlle
         var source = (await identityStore.SourcesAsync(ct)).SingleOrDefault(x =>
             x.SourceCode == "PO_UPDATED" && x.ScopeCode == "FINANCE_SHARED");
         if (source is null || source.OwnerRole != AccessRules.Finance || !AccessRules.HasBusinessWideAccess(user) || !AccessRules.CanAccessSource(user, source, operation))
-            throw new IdentityFault(403, "SOURCE_FORBIDDEN", "Bạn không có quyền thực hiện thao tác với PO_UPDATED.");
+            throw new IdentityFault(403, "SOURCE_FORBIDDEN", "Bạn không có quyền thực hiện thao tác với PO_IMPORT.");
         return long.Parse(user.UserId, CultureInfo.InvariantCulture);
     }
 }

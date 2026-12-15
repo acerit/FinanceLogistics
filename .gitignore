@@ -8,3 +8,6 @@ secrets.json
 *.pfx
 *.key
 node_modules/
+
+# Generated React portal assets
+/src/FinanceLogistics.Api/wwwroot/portal-preview/

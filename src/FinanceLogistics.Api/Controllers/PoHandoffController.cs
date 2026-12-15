@@ -28,8 +28,8 @@ public sealed class PoHandoffController(IIdentityStore identityStore, PoDatabase
         await using var c = await database.OpenAsync(ct);
         await using var cmd = c.CreateCommand();
         cmd.CommandTimeout = 10;
-        cmd.CommandText = """
-            IF DB_NAME() <> N'FinanceLogistics_Dev_M1_Portal_Test' OR ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)<>1
+        cmd.CommandText = $"""
+            IF NOT {ServerUatGuard.DatabasePredicate(true)}
                 THROW 51000,'Portal TEST required',1;
             SELECT CASE WHEN r.RequirementId IS NULL THEN 'NOT_RELEASED'
                         WHEN rel.ReleaseId IS NULL THEN 'NOT_RELEASED'
@@ -151,7 +151,7 @@ public static class PoHandoffDownload
         // must have exactly one site; fail closed on accidental dual-site assignment.
         if (source is null || source.OwnerRole != AccessRules.Logistics ||
             !source.Sites.SequenceEqual(new[]{site}) || !AccessRules.CanAccessSource(user,source) ||
-            (!user.Roles.Contains(AccessRules.Finance) && !user.Sites.SequenceEqual(new[]{site})))
+            (!AccessRules.HasBusinessWideAccess(user) && !user.Sites.SequenceEqual(new[]{site})))
             throw new IdentityFault(403,"SOURCE_FORBIDDEN","You do not have access to this source.");
         if (!enabled)
             throw new PoImportFault(409,"HANDOFF_DISABLED","PO handoff download is not available yet.");

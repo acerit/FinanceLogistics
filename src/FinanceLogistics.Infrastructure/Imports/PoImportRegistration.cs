@@ -5,9 +5,9 @@ namespace FinanceLogistics.Infrastructure.Imports;
 
 public static class PoImportRegistration
 {
-    public static IServiceCollection AddPoImports(this IServiceCollection services, string connectionString, string storageRoot)
+    public static IServiceCollection AddPoImports(this IServiceCollection services, string connectionString, string storageRoot, ServerUatGuard? serverUat = null)
     {
-        services.AddSingleton(new PoDatabase(connectionString));
+        services.AddSingleton(new PoDatabase(connectionString, serverUat));
         services.AddSingleton(new LocalPoFileStorage(storageRoot));
         services.AddSingleton<PoFileParser>();
         services.AddScoped<IFileStorage>(sp => sp.GetRequiredService<LocalPoFileStorage>());

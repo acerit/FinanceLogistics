@@ -10,20 +10,34 @@ namespace FinanceLogistics.Api.Services;
 public sealed record LoginResult(AuthResponse Response, string SessionCookie);
 
 public sealed class AuthService(IIdentityStore store, IAdAuthenticator directory,
-    TokenService tokens, IdentitySettings settings, TimeProvider clock)
+    TokenService tokens, IdentitySettings settings, TimeProvider clock, ILocalTestAuthentication? localTest = null)
 {
     public async Task<LoginResult> LoginAsync(LoginRequest request, string? previousCookie, string correlationId, CancellationToken ct)
     {
-        if (!settings.LdapEnabled)
-        {
-            throw new IdentityFault(403, "LDAP_SIGNIN_DISABLED", "Vui lòng đăng nhập bằng SSO.");
-        }
         if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrEmpty(request.Password))
         {
             throw new IdentityFault(400, "INVALID_REQUEST", "Vui lòng nhập tài khoản và mật khẩu.");
         }
-        var user = await store.FindUserByAliasAsync(AccessRules.NormalizeAlias(request.Username), ct);
-        if (user?.DirectoryAccount is null || !directory.Validate(user, request.Password))
+        var alias = AccessRules.NormalizeAlias(request.Username);
+        // Reserved aliases never fall through to LDAP, even when local testing is disabled.
+        if (LocalTestAuthentication.IsReservedAlias(alias))
+        {
+            var localUser = await store.FindUserByAliasAsync(alias, ct);
+            var started = clock.GetUtcNow().UtcDateTime;
+            if (!settings.LocalTestEnabled || localTest is null || localUser is null ||
+                !LocalTestAuthentication.MatchesTestAlias(localUser, alias) ||
+                !await localTest.AuthenticateAsync(localUser, request.Password, ct))
+            {
+                await store.AuditFailureAsync(localUser?.UserId, "LOCAL_TEST_LOGIN_FAILED", correlationId, ct);
+                throw IdentityFault.InvalidLogin();
+            }
+            return await StartSessionAsync(localUser.UserId, "LOCAL", null,
+                await ResolvePreviousSessionAsync(previousCookie, ct), correlationId, ct, started);
+        }
+        if (!settings.LdapEnabled)
+            throw new IdentityFault(403, "LDAP_SIGNIN_DISABLED", "Vui lòng đăng nhập bằng SSO.");
+        var user = await store.FindUserByAliasAsync(alias, ct);
+        if (user?.DirectoryAccount is null || LocalTestAuthentication.IsTestIdentity(user) || !directory.Validate(user, request.Password))
         {
             await store.AuditFailureAsync(user?.UserId, "LOGIN_FAILED", correlationId, ct);
             throw IdentityFault.InvalidLogin();
@@ -43,17 +57,23 @@ public sealed class AuthService(IIdentityStore store, IAdAuthenticator directory
         return StartSessionAsync(identity.UserId, "SAML", identity.ExternalIdentityId, previousId, correlationId, ct);
     }
 
-    private async Task<LoginResult> StartSessionAsync( long userId, string method, long? externalIdentityId, Guid? previousId, string correlationId, CancellationToken ct)
+    private async Task<LoginResult> StartSessionAsync( long userId, string method, long? externalIdentityId, Guid? previousId, string correlationId, CancellationToken ct, DateTime? localStarted = null)
     {
         var user = await store.FindUserAsync(userId, ct) ?? throw IdentityFault.InvalidLogin();
         if (method == "LDAP" && user.DirectoryAccount is null) throw IdentityFault.InvalidLogin();
+        if (method == "LOCAL")
+        {
+            if (!settings.LocalTestEnabled || localTest is null || localStarted is null ||
+                !await localTest.CanUseAsync(user, localStarted.Value, ct)) throw IdentityFault.InvalidLogin();
+        }
+        else if (LocalTestAuthentication.IsTestIdentity(user)) throw IdentityFault.InvalidLogin();
         var profile = AccessRules.Profile(user, await store.ActiveSitesAsync(ct));
         if (profile is null)
         {
             await store.AuditFailureAsync(user.UserId, "LOGIN_ACCESS_DENIED", correlationId, ct);
             throw IdentityFault.AccessDisabled();
         }
-        var now = clock.GetUtcNow().UtcDateTime;
+        var now = localStarted ?? clock.GetUtcNow().UtcDateTime;
         var session = new AuthSession
         {
             SessionId = Guid.NewGuid(), UserId = user.UserId, CreatedAtUtc = now, ExpiresAtUtc = now.AddMinutes(settings.SessionMinutes), AuthenticationMethod = method, ExternalIdentityId = externalIdentityId
@@ -67,7 +87,7 @@ public sealed class AuthService(IIdentityStore store, IAdAuthenticator directory
     public async Task<AuthResponse> ResumeAsync(string? cookie, CancellationToken ct)
     {
         var session = await FindCookieSessionAsync(cookie, ct) ?? throw IdentityFault.SessionExpired();
-        if (!CanUseSession(session)) throw IdentityFault.SessionExpired();
+        if (!await CanUseSessionAsync(session, ct)) throw IdentityFault.SessionExpired();
         var profile = AccessRules.Profile(session.User, await store.ActiveSitesAsync(ct)) ?? throw IdentityFault.AccessDisabled();
         return tokens.Issue(profile, session);
     }
@@ -82,7 +102,7 @@ public sealed class AuthService(IIdentityStore store, IAdAuthenticator directory
     {
         var session = await store.FindSessionAsync(sessionId, ct);
         if (session is null || session.UserId.ToString(CultureInfo.InvariantCulture) != subject
-            || !CanUseSession(session))
+            || !await CanUseSessionAsync(session, ct))
         {
             return null;
         }
@@ -95,13 +115,19 @@ public sealed class AuthService(IIdentityStore store, IAdAuthenticator directory
         return session?.SessionId;
     }
 
-    private bool CanUseSession(AuthSession session)
+    private async Task<bool> CanUseSessionAsync(AuthSession session, CancellationToken ct)
     {
         if (session.RevokedAtUtc is not null || session.ExpiresAtUtc <= clock.GetUtcNow().UtcDateTime || session.User is null || !session.User.IsActive)
         {
             return false;
         }
 
+        if (session.AuthenticationMethod == "LOCAL")
+        {
+            return settings.LocalTestEnabled && session.ExternalIdentityId is null && localTest is not null &&
+                await localTest.CanUseAsync(session.User, session.CreatedAtUtc, ct);
+        }
+        if (LocalTestAuthentication.IsTestIdentity(session.User)) return false;
         if (session.AuthenticationMethod == "LDAP")
         {
             return settings.LdapEnabled && session.ExternalIdentityId is null && session.User.DirectoryAccount is not null;

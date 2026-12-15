@@ -79,7 +79,8 @@ if(args.Length==0)
     await Reject(()=>Controller(false).Confirm(71,legacyBody,default),"PO_RELEASE_DISABLED","confirm feature off before SQL");
     await Reject(()=>Controller(true).Confirm(71,legacyBody,default),"PO_RELEASE_REVIEW_INVALID","legacy confirm body blocked before SQL");
     await Reject(()=>Controller(true,AccessRules.Logistics).ReleaseReview(71,default),"SOURCE_FORBIDDEN","Logistics blocked before SQL");
-    await Reject(()=>Controller(true,AccessRules.SystemAdmin).Confirm(71,legacyBody,default),"SOURCE_FORBIDDEN","admin-only blocked before SQL");
+    await Reject(()=>Controller(true,AccessRules.SystemAdmin).Confirm(71,legacyBody,default),"PO_RELEASE_REVIEW_INVALID","admin reaches business validation, not bypass");
+    await Reject(()=>Controller(false,AccessRules.SystemAdmin).Confirm(71,legacyBody,default),"PO_RELEASE_DISABLED","admin cannot bypass feature lock");
     await Reject(()=>Controller(true,permissions:[]).ReleaseReview(71,default),"SOURCE_FORBIDDEN","missing confirm permission blocked");
     await Reject(()=>Controller(true,sessionPresent:false).ReleaseReview(71,default),"SESSION_EXPIRED","missing session blocked");
     await Reject(()=>new SqlPoConfirmationStore().ConfirmAtomicallyAsync(new(71,7,new byte[8],true,Guid.NewGuid()),default),"PO_RELEASE_REVIEW_REQUIRED","legacy application store blocked");

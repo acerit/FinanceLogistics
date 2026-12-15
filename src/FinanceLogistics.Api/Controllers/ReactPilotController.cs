@@ -16,51 +16,6 @@ namespace FinanceLogistics.Api.Controllers;
 public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironment environment,
     IConfiguration configuration, ILogger<ReactPilotController> logger, IIdentityStore identityStore) : ControllerBase
 {
-    [HttpGet("submission-overview")]
-    public async Task<IActionResult> SubmissionOverview([FromQuery] string period,CancellationToken ct)
-    {
-        Response.Headers.CacheControl="private, no-store";
-        var user=CurrentUser.Get(HttpContext);
-        if(!user.Roles.Contains(AccessRules.SystemAdmin) || !user.Permissions.Contains("access.manage"))
-            return StatusCode(403,new {code="OVERVIEW_FORBIDDEN"});
-        if(!DateOnly.TryParseExact(period+"-01","yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out var date) || date.Year<2000 || date.Year>2099)
-            return BadRequest(new {code="INVALID_PERIOD"});
-        await using var conn=await database.OpenAsync(ct);
-        await using var cmd=conn.CreateCommand();
-        cmd.CommandTimeout=15;
-        cmd.CommandText="""
-            IF DB_NAME()<>N'FinanceLogistics_Dev_M1_Portal_Test' OR ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)<>1
-                THROW 51000,'Wrong Portal database.',1;
-            WITH expected(SourceCode,ScopeCode) AS (SELECT * FROM (VALUES
-              ('PO_UPDATED','FINANCE_SHARED'),('AP_REPORT','FINANCE_SHARED'),('RECEIPT_APPLICATION','FINANCE_SHARED'),
-              ('SUPPLIER_PAYMENT_REGISTER','FINANCE_SHARED'),('EX_VND','FINANCE_SHARED'),('EX_USD','FINANCE_SHARED'),
-              ('NK_1000','SITE_1000'),('XK_1000','SITE_1000'),('OTHER_IMPORT_1000','SITE_1000'),('OTHER_EXPORT_1000','SITE_1000'),('PIN_TEST_1000','SITE_1000'),
-              ('NK_6000','SITE_6000'),('XK_6000','SITE_6000'),('OTHER_IMPORT_6000','SITE_6000'),('OTHER_EXPORT_6000','SITE_6000')) v(s,c))
-            SELECT e.SourceCode,e.ScopeCode,
-              CASE WHEN r.RequirementId IS NULL THEN 'NOT_CONFIGURED'
-                WHEN j.Status='FAILED' THEN 'VALIDATION_FAILED'
-                WHEN l.Status IN ('RECEIVED','VALIDATING') THEN 'PROCESSING'
-                WHEN l.Status='INVALID' THEN 'VALIDATION_FAILED'
-                WHEN l.Status='READY' AND (a.BatchId IS NULL OR l.BatchId<>a.BatchId) THEN 'AWAITING_CONFIRMATION'
-                WHEN a.Status='COMMITTED' AND a.ErrorCount=0 AND a.Kind='NO_ACTIVITY' THEN 'NO_ACTIVITY'
-                WHEN a.Status='COMMITTED' AND a.ErrorCount=0 AND a.Kind='DATA' THEN 'CONFIRMED'
-                ELSE 'NOT_SUBMITTED' END,
-              CONVERT(bit,CASE WHEN a.Status='COMMITTED' AND a.ErrorCount=0 THEN 1 ELSE 0 END)
-            FROM expected e LEFT JOIN cfg.ReportingPeriod p ON p.PeriodCode=@period
-            LEFT JOIN ingest.SubmissionRequirement r ON r.PeriodId=p.PeriodId AND r.SourceCode=e.SourceCode AND r.ScopeCode=e.ScopeCode
-            LEFT JOIN ingest.ImportBatch a ON a.BatchId=r.ActiveBatchId AND a.RequirementId=r.RequirementId
-            OUTER APPLY (SELECT TOP(1) b.BatchId,b.Status FROM ingest.ImportBatch b WHERE b.RequirementId=r.RequirementId ORDER BY b.VersionNo DESC) l
-            LEFT JOIN ops.ProcessingJob j ON j.IdempotencyKey=CONCAT(CASE WHEN e.SourceCode='PO_UPDATED' THEN 'po-validate:' WHEN e.ScopeCode='FINANCE_SHARED' THEN 'finance-validate:' WHEN e.SourceCode IN ('NK_1000','NK_6000') THEN 'nk-validate:' ELSE 'trade-validate:' END,l.BatchId)
-                AND j.JobType=CASE WHEN e.SourceCode='PO_UPDATED' THEN 'PO_VALIDATE' WHEN e.ScopeCode='FINANCE_SHARED' THEN 'FINANCE_VALIDATE' WHEN e.SourceCode IN ('NK_1000','NK_6000') THEN 'NK_VALIDATE' ELSE 'TRADE_VALIDATE' END
-            ORDER BY e.ScopeCode,e.SourceCode;
-            """;
-        cmd.Parameters.AddWithValue("@period",period);
-        var items=new List<object>();
-        await using var row=await cmd.ExecuteReaderAsync(ct);
-        while(await row.ReadAsync(ct))items.Add(new {sourceCode=row.GetString(0),scopeCode=row.GetString(1),status=row.GetString(2),hasActive=row.GetBoolean(3)});
-        if(items.Count!=15)return StatusCode(409,new {code="OVERVIEW_CONTEXT_MISMATCH"});
-        return Ok(new {period,items});
-    }
     [HttpGet("readiness")]
     public async Task<IActionResult> Readiness(CancellationToken ct)
     {
@@ -79,15 +34,20 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
     private async Task<bool> RuntimeReady(CancellationToken ct)
     {
         var user = CurrentUser.Get(HttpContext);
-        if (!environment.IsDevelopment() || !Request.IsHttps ||
-            !string.Equals(Request.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
-            HttpContext.Connection.RemoteIpAddress is not { } remote || !IPAddress.IsLoopback(remote) ||
-            !user.Permissions.Contains("sources.upload") ||
+        var serverUat = environment.IsEnvironment("UAT");
+        var requestAllowed = serverUat
+            ? configuration.GetValue<bool>("ServerUat:Enabled") && configuration.GetValue<bool>("ServerUat:WritesEnabled") &&
+              ServerUatGuard.AllowsEndpoint(configuration.GetValue<bool>("ServerUat:InternalHttpEnabled"),
+                  configuration.GetValue<int>("ServerUat:InternalHttpPort", 80), Request.IsHttps,
+                  Request.Host.Host, Request.Host.Port, configuration["ServerUat:HostName"] ?? "")
+            : environment.IsDevelopment() && Request.IsHttps && string.Equals(Request.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase) &&
+              HttpContext.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote);
+        if (!requestAllowed || !user.Permissions.Contains("sources.upload") ||
             !configuration.GetValue<bool>("ReactPilot:UploadsEnabled"))
             return false;
         try
         {
-            const string expectedRoot = @"D:\FinanceLogistics_M1_Portal_Test\FileStorage";
+            var expectedRoot = serverUat ? ServerUatGuard.StorageRoot : @"D:\FinanceLogistics_M1_Portal_Test\FileStorage";
             var configuredRoot = configuration["PoImport:StorageRoot"];
             if (string.IsNullOrWhiteSpace(configuredRoot) || !Path.IsPathFullyQualified(configuredRoot) ||
                 !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(configuredRoot)), expectedRoot, StringComparison.OrdinalIgnoreCase))
@@ -98,7 +58,7 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
             await using var connection = await database.OpenAsync(ct);
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 10;
-            command.CommandText = "SELECT CASE WHEN DB_NAME() = N'FinanceLogistics_Dev_M1_Portal_Test' AND ISNULL(CONVERT(int, SERVERPROPERTY('IsLocalDB')), 0) = 1 THEN 1 ELSE 0 END;";
+            command.CommandText = $"SELECT CASE WHEN {ServerUatGuard.DatabasePredicate(true)} THEN 1 ELSE 0 END;";
             var allowed = await command.ExecuteScalarAsync(ct) is int result && result == 1;
             return allowed;
         }
@@ -131,7 +91,7 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
             await using var connection = await database.OpenAsync(ct);
             await using var command = connection.CreateCommand();
             command.CommandTimeout = 10;
-            command.CommandText = """
+            command.CommandText = $"""
                 SELECT p.Status,p.PeriodCode,p.StartDate,p.EndDateExclusive,r.PolicySnapshotJson,
                     t.TemplateVersionId,t.Status,t.VersionNo,t.DefinitionJson,
                     (SELECT TOP(1) rel.[RowCount] FROM ingest.PoSiteRelease rel
@@ -140,8 +100,7 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
                 FROM ingest.SubmissionRequirement r
                 JOIN cfg.ReportingPeriod p ON p.PeriodId=r.PeriodId
                 LEFT JOIN cfg.TemplateVersion t ON t.TemplateVersionId=@template AND t.SourceCode=r.SourceCode
-                WHERE DB_NAME()=N'FinanceLogistics_Dev_M1_Portal_Test'
-                    AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1
+                WHERE {ServerUatGuard.DatabasePredicate(true)}
                     AND r.RequirementId=@requirement AND r.SourceCode=@source AND r.ScopeCode=@scope;
                 """;
             command.Parameters.AddWithValue("@template", templateVersionId);
@@ -162,7 +121,7 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
             using var definition = JsonDocument.Parse(row.GetString(8));
             var p = policy.RootElement; var d = definition.RootElement;
             static string? Text(JsonElement e, string name) => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-            if (Text(p, "purpose") != "PORTAL_TEST_ONLY_NOT_BUSINESS_SIGNOFF") return Deny("LEGACY_POLICY");
+            if (Text(p, "purpose") != (environment.IsEnvironment("UAT") ? ServerUatGuard.PolicyPurpose : "PORTAL_TEST_ONLY_NOT_BUSINESS_SIGNOFF")) return Deny("LEGACY_POLICY");
             if (p.ValueKind != JsonValueKind.Object || !p.TryGetProperty("businessPolicySignedOff", out var signed) || signed.ValueKind != JsonValueKind.False) return Deny("POLICY_SIGNOFF_INVALID");
             if (Text(p, "ingestionMode") != "SNAPSHOT") return Deny("INGESTION_MODE_INVALID");
             var profile = Text(d, "profile");

@@ -23,7 +23,7 @@ SourceAccess Source(string site)=>new("NK_"+site,"SITE_"+site,AccessRules.Logist
 SourceAccess[] sources=[Source("1000"),Source("6000")];
 var store=Proxy.Make<IIdentityStore>((m,a)=>{if(m.Name!="SourcesAsync")throw new NotSupportedException(m.Name);sourceReads++;return Task.FromResult(sources);});
 UserProfile User(string role,string[] sites,string[]? permissions=null)=>new("1","synthetic",null,"Synthetic",[role],sites,permissions??["sources.read"]);
-var l1=User(AccessRules.Logistics,["1000"]);var l6=User(AccessRules.Logistics,["6000"]);var finance=User(AccessRules.Finance,["1000","6000"]);
+var l1=User(AccessRules.Logistics,["1000"]);var l6=User(AccessRules.Logistics,["6000"]);var finance=User(AccessRules.Finance,["1000","6000"]);var admin=User(AccessRules.SystemAdmin,["1000","6000"]);
 PoUpdateLine Row(string source,string receipt)=>new(){BatchId=71,SourceCodeText=source,TransactionDate=new(2026,1,5),ReceiptNumber=receipt,PoNumber="000001",PoLineReference="01",PoCurrency="USD",ReceiptQuantity=1,PoUnitPrice=12.34m,InvoiceNumber="INV-001",ProductLine="0007"};
 var a=Row("AGBS","AGBS-PRIVATE-001");var b=Row("CSS","CSS-PRIVATE-001");
 var data=new PoHandoffReadSnapshot(13,17,71,new(2026,1,1),[a,b,a]);
@@ -46,7 +46,7 @@ await Deny(l1,"6000",403,"SOURCE_FORBIDDEN","1000 cannot request 6000 before SQL
 await Deny(l6,"1000",403,"SOURCE_FORBIDDEN","6000 cannot request 1000 before SQL");
 await Deny(User(AccessRules.Logistics,[]),"1000",403,"SOURCE_FORBIDDEN","no assigned site blocked");
 await Deny(User(AccessRules.Logistics,["1000","6000"]),"1000",403,"SOURCE_FORBIDDEN","dual-site logistics-only blocked");
-await Deny(User(AccessRules.SystemAdmin,["1000"]),"1000",403,"SOURCE_FORBIDDEN","admin only blocked");
+await Deny(User(AccessRules.SystemAdmin,["1000"],[]),"1000",403,"SOURCE_FORBIDDEN","admin missing read permission blocked");
 await Deny(User(AccessRules.Logistics,["1000"],[]),"1000",403,"SOURCE_FORBIDDEN","missing read permission blocked");
 await Deny(l1,"9999",404,"HANDOFF_SOURCE_NOT_FOUND","unknown source blocked");
 sources=[Source("1000") with {IsActive=false},Source("6000")];await Deny(l1,"1000",403,"SOURCE_FORBIDDEN","inactive source blocked");
@@ -75,7 +75,7 @@ var bad=Row("AGBS","AGBS-PRIVATE-002");bad.ProductLine="-";backend=(id,ct)=>Task
 var actualController=new PoHandoffController(store,new PoDatabase("not a connection string"),new ConfigurationBuilder().Build(),NullLogger<PoHandoffController>.Instance);
 actualController.ControllerContext=new ControllerContext{HttpContext=Context(l1)};
 try{await actualController.Download("NK_1000",13,default);Check(false,"controller default disabled");}catch(PoImportFault e){Check(e.Code=="HANDOFF_DISABLED"&&e.Status==409,"controller default disabled");}
-Check(typeof(PoImportsController).GetCustomAttribute<AuthorizeAttribute>()?.Policy=="FinanceBusiness","original PO API retains Finance-only policy");
+Check(typeof(PoImportsController).GetCustomAttribute<AuthorizeAttribute>()?.Policy=="FinanceBusiness","PO API retains named FinanceBusiness policy");
 // Release-bound path: synthetic identities and ephemeral keys; no production key ring or SQL here.
 var tokenService=new PoWorkbookReleaseToken(new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
 var releaseContent=PoHandoffReconciliation.FromFinance(13,data.Start,71,data.Rows);
@@ -110,7 +110,7 @@ InvalidMetadata(()=>PoReleaseWorkbookMetadata.Read(Alter(bound,z=>{z.CreateEntry
 int releaseReads=0;
 Task<PoReleasedWorkbook> ReleaseRead(string site,int period,CancellationToken ct){releaseReads++;return Task.FromResult(Released(site));}
 Task<FileContentResult> ReleaseDownload(UserProfile user,string site, bool enabled=true)=>PoHandoffDownload.ExecuteReleasedAsync(Context(user),store,"NK_"+site,13,enabled,ReleaseRead,tokenService.Issue,NullLogger.Instance,default);
-foreach(var (user,site) in new[]{(l1,"1000"),(l6,"6000")})
+foreach(var (user,site) in new[]{(l1,"1000"),(l6,"6000"),(admin,"1000"),(admin,"6000")})
 {
     var f=await ReleaseDownload(user,site);var identity=tokenService.Read(PoReleaseWorkbookMetadata.Read(f.FileContents),13,site);
     Check(identity==Released(site).Identity&&f.FileDownloadName==Released(site).File.FileName,"release-bound download "+site);
@@ -120,6 +120,7 @@ foreach(var (user,site) in new[]{(l1,"1000"),(l6,"6000")})
     var actual=PoHandoffReconciliation.FromLogistics(13,data.Start,"NK_"+site,identity.Profile,parsed);
     Check(parsed.Errors==0&&actual.Fingerprint==identity.Fingerprint&&PoHandoffReconciliation.Compare(releaseContent.Single(x=>x.SiteCode==site),actual).Equal,"metadata workbook exact parser roundtrip "+site);
 }
+try{await ReleaseDownload(admin,"1000",false);Check(false,"admin cannot bypass download lock");}catch(PoImportFault e){Check(e.Code=="HANDOFF_DISABLED","admin cannot bypass download lock");}
 var previousReads=releaseReads;
 try{await ReleaseDownload(l1,"6000");Check(false,"release path denies cross-site before SQL");}catch(IdentityFault e){Check(e.Status==403&&releaseReads==previousReads,"release path denies cross-site before SQL");}
 try{await ReleaseDownload(l1,"1000",false);Check(false,"release path disabled before SQL");}catch(PoImportFault e){Check(e.Code=="HANDOFF_DISABLED"&&releaseReads==previousReads,"release path disabled before SQL");}

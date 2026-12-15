@@ -21,7 +21,7 @@ public sealed class SqlPoControlledRelease(PoDatabase database)
     public static string Digest(PoTrustedReviewSnapshot snapshot) => Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(snapshot)));
     private static async Task GuardAsync(SqlConnection c, SqlTransaction? tx, CancellationToken ct)
     {
-        await using var cmd=c.Command("SELECT CASE WHEN DB_NAME() IN (N'FinanceLogistics_Dev_M1_Test',N'FinanceLogistics_Dev_M1_Portal_Test') AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1 THEN 1 ELSE 0 END;",tx);
+        await using var cmd=c.Command($"SELECT CASE WHEN {ServerUatGuard.DatabasePredicate()} THEN 1 ELSE 0 END;",tx);
         if(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct))!=1) throw Block("PO_RELEASE_TEST_DATABASE_REQUIRED");
     }
     private static async Task SetupAsync(SqlConnection c,CancellationToken ct)

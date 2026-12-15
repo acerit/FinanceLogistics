@@ -17,8 +17,10 @@ internal static class NkSourceSql
               AND NOT EXISTS(SELECT 1 FROM cfg.ScopeSite ss LEFT JOIN cfg.Site si ON si.SiteCode=ss.SiteCode
                          WHERE ss.ScopeCode=@scope AND (ss.SiteCode<>@site OR si.SiteCode IS NULL OR si.IsActive=0))
               AND EXISTS(SELECT 1 FROM sec.AppUser u WHERE u.UserId=@actor AND u.IsActive=1 AND (
-                EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode='FINANCE')
+                (EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode IN('FINANCE','SYSTEM_ADMIN'))
+                 AND NOT EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode='LOGISTICS'))
                 OR (EXISTS(SELECT 1 FROM sec.UserRole ur WHERE ur.UserId=u.UserId AND ur.RoleCode='LOGISTICS')
+                    AND (SELECT COUNT(*) FROM sec.UserRole ur WHERE ur.UserId=u.UserId)=1
                     AND (SELECT COUNT(*) FROM sec.UserSite us WHERE us.UserId=u.UserId)=1
                     AND NOT EXISTS(SELECT 1 FROM cfg.ScopeSite ss WHERE ss.ScopeCode=@scope AND NOT EXISTS(
                         SELECT 1 FROM sec.UserSite us WHERE us.UserId=u.UserId AND us.SiteCode=ss.SiteCode)))

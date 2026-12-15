@@ -9,8 +9,10 @@ internal static class FinanceSourceSql
     {
         FinanceSourceProfiles.Get(sourceCode);
         await using var cmd=c.Command("""
-            SELECT COUNT(*) FROM sec.AppUser u JOIN sec.UserRole r ON r.UserId=u.UserId
-            WHERE u.UserId=@actor AND u.IsActive=1 AND r.RoleCode='FINANCE';
+            SELECT COUNT(*) FROM sec.AppUser u
+            WHERE u.UserId=@actor AND u.IsActive=1
+              AND EXISTS(SELECT 1 FROM sec.UserRole r WHERE r.UserId=u.UserId AND r.RoleCode IN('FINANCE','SYSTEM_ADMIN'))
+              AND NOT EXISTS(SELECT 1 FROM sec.UserRole r WHERE r.UserId=u.UserId AND r.RoleCode='LOGISTICS');
             """,tx,("@actor",actorId));
         if(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct))!=1)throw new PoImportFault(403,"FINANCE_REQUIRED","Tài khoản cần quyền FINANCE đang hoạt động.");
         await using var source=c.Command("""

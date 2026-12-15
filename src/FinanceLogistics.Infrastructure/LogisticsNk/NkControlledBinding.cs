@@ -21,7 +21,7 @@ public static class NkControlledBinding
     private static PoImportFault Block(string code)=>new(409,code,"Controlled NK validation blocked: "+code+". Download the current Finance workbook again.");
     public static async Task GuardAsync(SqlConnection c,SqlTransaction? tx,CancellationToken ct)
     {
-        await using var cmd=c.Command("SELECT CASE WHEN DB_NAME() IN (N'FinanceLogistics_Dev_M1_Test',N'FinanceLogistics_Dev_M1_Portal_Test') AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1 THEN 1 ELSE 0 END;",tx);
+        await using var cmd=c.Command($"SELECT CASE WHEN {ServerUatGuard.DatabasePredicate()} THEN 1 ELSE 0 END;",tx);
         if(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct))!=1)throw Block("NK_HANDOFF_TEST_DATABASE_REQUIRED");
     }
     public static async Task SetupAsync(SqlConnection c,CancellationToken ct)

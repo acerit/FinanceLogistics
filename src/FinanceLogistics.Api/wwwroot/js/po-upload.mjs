@@ -246,7 +246,7 @@ $('logout').addEventListener('click', () => action(async () => { stopPolling(); 
 window.addEventListener('pagehide',()=>{stopPolling();clearReview();previewEpoch++;controls();});
 await action(async () => {
   user = await api.me();
-  if (!user.roles.includes('FINANCE')) throw new Error('This page requires the FINANCE role. SYSTEM_ADMIN alone does not grant business access.');
+  if (!user.roles.includes('FINANCE') && !user.roles.includes('SYSTEM_ADMIN')) throw new Error('This page requires Finance or Administrator access.');
   [requirements, templates] = await Promise.all([api.request('/api/periods'), api.request('/api/po/templates')]);
   $('period').replaceChildren(...requirements.map(p => new Option(p.periodCode, p.periodId)));
   $('template').replaceChildren(...templates.map(t => new Option(templatePresentation(t).label, t.templateVersionId)));

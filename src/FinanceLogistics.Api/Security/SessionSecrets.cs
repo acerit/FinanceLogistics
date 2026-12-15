@@ -28,3 +28,12 @@ public static class SessionSecrets
         storedHash.Length == 32 && suppliedHash.Length == 32
         && CryptographicOperations.FixedTimeEquals(storedHash, suppliedHash);
 }
+
+// HTTPS retains the existing __Host- cookie. The explicitly approved internal
+// HTTP mode uses a different name and narrowly scoped path, not a TLS substitute.
+public sealed record SessionCookiePolicy(bool InternalHttp)
+{
+    public string Name => InternalHttp ? "fl-financelogistics-uat-http-session" : SessionSecrets.CookieName;
+    public bool Secure => !InternalHttp;
+    public string Path => InternalHttp ? "/api/auth" : "/";
+}

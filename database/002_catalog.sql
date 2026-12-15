@@ -29,12 +29,12 @@ IF EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='EX_USD' AND OwnerRoleCo
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='EX_USD') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode) VALUES('EX_USD',N'EX_USD','FINANCE');
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceScope WHERE SourceCode='EX_USD' AND ScopeCode='FINANCE_SHARED') INSERT cfg.SourceScope VALUES('EX_USD','FINANCE_SHARED');
 IF EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='LOGISTICS_1000' AND OwnerRoleCode<>'LOGISTICS') THROW 51000,'Existing source ownership differs; review before installing.',1;
-IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='LOGISTICS_1000') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode) VALUES('LOGISTICS_1000',N'LOGISTICS_1000','LOGISTICS');
+IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='LOGISTICS_1000') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode,IsActive) VALUES('LOGISTICS_1000',N'LOGISTICS_1000','LOGISTICS',0);
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceScope WHERE SourceCode='LOGISTICS_1000' AND ScopeCode='SITE_1000') INSERT cfg.SourceScope VALUES('LOGISTICS_1000','SITE_1000');
 IF EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='PIN_TEST_1000' AND OwnerRoleCode<>'LOGISTICS') THROW 51000,'Existing source ownership differs; review before installing.',1;
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='PIN_TEST_1000') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode) VALUES('PIN_TEST_1000',N'PIN_TEST_1000','LOGISTICS');
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceScope WHERE SourceCode='PIN_TEST_1000' AND ScopeCode='SITE_1000') INSERT cfg.SourceScope VALUES('PIN_TEST_1000','SITE_1000');
 IF EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='LOGISTICS_6000' AND OwnerRoleCode<>'LOGISTICS') THROW 51000,'Existing source ownership differs; review before installing.',1;
-IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='LOGISTICS_6000') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode) VALUES('LOGISTICS_6000',N'LOGISTICS_6000','LOGISTICS');
+IF NOT EXISTS(SELECT 1 FROM cfg.SourceType WHERE SourceCode='LOGISTICS_6000') INSERT cfg.SourceType(SourceCode,SourceName,OwnerRoleCode,IsActive) VALUES('LOGISTICS_6000',N'LOGISTICS_6000','LOGISTICS',0);
 IF NOT EXISTS(SELECT 1 FROM cfg.SourceScope WHERE SourceCode='LOGISTICS_6000' AND ScopeCode='SITE_6000') INSERT cfg.SourceScope VALUES('LOGISTICS_6000','SITE_6000');
 COMMIT;

@@ -35,7 +35,7 @@ foreach(var p in TradeSourceProfiles.All.Concat(TradeSourceProfiles.R1ExportV6).
   Check(parsed.Errors==1&&parsed.Issues.Single(i=>i.Severity=="ERROR").Code=="EMPTY_DATA_BATCH",p.Code+": downloaded headers accepted; blank is not data");
  }
  try{await Controller(AccessRules.Logistics,p.SiteCode=="1000"?"6000":"1000").BlankTemplate(7,default);Check(false,"other site");}catch(IdentityFault e){Check(e.Status==403,p.SourceCode+": other-site denied");}
- try{await Controller(AccessRules.SystemAdmin,p.SiteCode).BlankTemplate(7,default);Check(false,"admin only");}catch(IdentityFault e){Check(e.Status==403,p.SourceCode+": admin-only denied");}
+ try{await Controller(AccessRules.SystemAdmin,p.SiteCode).BlankTemplate(7,default);Check(false,"admin only");}catch(IdentityFault e){Check(e.Status==403,p.SourceCode+": admin without read permission denied");}
  try{await Controller(AccessRules.Finance,p.SiteCode).BlankTemplate(999,default);Check(false,"unknown template");}catch(PoImportFault e){Check(e.Code=="TRADE_TEMPLATE_NOT_FOUND",p.SourceCode+": unknown/unapproved template denied");}
 }
 Console.WriteLine($"Completed {count} controller/template checks. In-process checks do not test HTTP middleware, SQL, AD or IIS.");

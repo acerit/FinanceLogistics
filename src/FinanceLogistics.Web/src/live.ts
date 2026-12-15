@@ -13,7 +13,7 @@ export type Client={restore():Promise<unknown>;me():Promise<User>;sources():Prom
 export type User={userId:string;displayName:string;roles:string[];sites:string[];permissions:string[]};
 export type LiveSession={client:Client;user:User;sources:Source[];periods:Record<string,Period[]>;unavailable:string[]};
 export async function connect():Promise<LiveSession>{
- if(location.protocol!=='https:'||!location.pathname.startsWith('/portal-preview/'))throw new Error('Open the preview on the existing HTTPS application after signing in.');
+ if((location.protocol!=='https:'&&!(location.protocol==='http:'&&location.hostname.toLowerCase()==='vnsgnwapp1.aap.intra.acer.com'))||!location.pathname.startsWith('/portal-preview/'))throw new Error('Open the preview on the configured FinanceLogistics application after signing in.');
  // Reuse the deployed legacy session client. No credential storage or business writes.
  const path='/js/api-client.mjs';const mod=await import(/* @vite-ignore */ path) as {createIdentityClient:()=>Client};
  const client=mod.createIdentityClient();await client.restore();const user=await client.me();const access=await client.sources();

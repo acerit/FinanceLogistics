@@ -10,6 +10,7 @@ public sealed class IdentitySettings
     public string KeyRingPath { get; set; } = "";
     public int LoginRequestsPerFiveMinutesPerIp { get; set; } = 10;
     public Dictionary<string, DirectorySettings> Directories { get; set; } = new();
+    public bool LocalTestEnabled { get; set; } // Off unless explicitly enabled by isolated Local TEST runner.
     public string AuthenticationMode { get; set; } = "Ldap";
     public SamlSettings Saml { get; set; } = new();
 

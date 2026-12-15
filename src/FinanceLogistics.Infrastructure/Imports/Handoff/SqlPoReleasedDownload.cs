@@ -29,7 +29,7 @@ public sealed class SqlPoReleasedDownload(PoDatabase database)
             throw new InvalidOperationException("Caller-owned Serializable transaction required.");
         if (site is not ("1000" or "6000") || periodId <= 0) throw Block("HANDOFF_RELEASE_CONTEXT_INVALID");
         // Development only until deployment configuration and runtime isolation are approved.
-        await using (var guard = c.Command("SELECT CASE WHEN DB_NAME() IN (N'FinanceLogistics_Dev_M1_Test',N'FinanceLogistics_Dev_M1_Portal_Test') AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1 THEN 1 ELSE 0 END;",tx))
+        await using (var guard = c.Command($"SELECT CASE WHEN {ServerUatGuard.DatabasePredicate()} THEN 1 ELSE 0 END;",tx))
             if (Convert.ToInt32(await guard.ExecuteScalarAsync(ct)) != 1) throw Block("HANDOFF_TEST_DATABASE_REQUIRED");
         // Match Finance release lock order: period first, then PO requirement. No writes.
         await using (var period = c.Command("SELECT PeriodId FROM cfg.ReportingPeriod WITH(UPDLOCK,HOLDLOCK) WHERE PeriodId=@p;",tx,("@p",periodId)))

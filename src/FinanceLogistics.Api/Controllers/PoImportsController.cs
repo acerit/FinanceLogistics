@@ -124,7 +124,7 @@ public sealed class PoImportsController(IPoImportService imports, SqlPoControlle
         var user = CurrentUser.Get(HttpContext);
         var source = (await identityStore.SourcesAsync(ct)).SingleOrDefault(x =>
             x.SourceCode == "PO_UPDATED" && x.ScopeCode == "FINANCE_SHARED");
-        if (source is null || source.OwnerRole != AccessRules.Finance || !user.Roles.Contains(AccessRules.Finance) || !AccessRules.CanAccessSource(user, source, operation))
+        if (source is null || source.OwnerRole != AccessRules.Finance || !AccessRules.HasBusinessWideAccess(user) || !AccessRules.CanAccessSource(user, source, operation))
             throw new IdentityFault(403, "SOURCE_FORBIDDEN", "Bạn không có quyền thực hiện thao tác với PO_UPDATED.");
         return long.Parse(user.UserId, CultureInfo.InvariantCulture);
     }

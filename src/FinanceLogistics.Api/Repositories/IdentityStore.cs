@@ -35,7 +35,7 @@ public sealed class IdentityStore(IdentityDbContext db, TimeProvider clock) : II
             if (previous is not null) previous.RevokedAtUtc = clock.GetUtcNow().UtcDateTime;
         }
         db.Sessions.Add(session);
-        AddAudit(session.UserId, session.UserId, session.AuthenticationMethod == "SAML" ? "SAML_LOGIN_SUCCESS" : "LOGIN_SUCCESS", correlationId);
+        AddAudit(session.UserId, session.UserId, session.AuthenticationMethod switch { "SAML" => "SAML_LOGIN_SUCCESS", "LOCAL" => "LOCAL_TEST_LOGIN_SUCCESS", _ => "LOGIN_SUCCESS" }, correlationId);
         // One SaveChanges transaction: new session, old-session revocation and audit.
         await db.SaveChangesAsync(ct);
     }

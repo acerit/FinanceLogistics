@@ -43,7 +43,7 @@ public sealed partial class SqlFinanceJobProcessor
         lines.Columns.Add("BatchId", typeof(long)); lines.Columns.Add("RawRowId", typeof(long));
         lines.Columns.Add("SourceCode", typeof(string));
         foreach(var field in profile.Fields)
-            lines.Columns.Add(field.Property,field.Kind switch {FinanceFieldKind.Number=>typeof(decimal),FinanceFieldKind.Date=>typeof(DateTime),_=>typeof(string)});
+            lines.Columns.Add(field.Property,field.Kind switch {FinanceFieldKind.Number=>typeof(decimal),FinanceFieldKind.Date=>typeof(DateTime),FinanceFieldKind.Boolean=>typeof(bool),_=>typeof(string)});
         foreach(var row in parsed.Rows.Where(x=>x.Kind=="DATA"&&x.Line is not null))
         {
             var values=new object[3+profile.Fields.Length];values[0]=lease.BatchId;values[1]=ids[(row.SheetName,row.RecordNumber)];values[2]=profile.SourceCode;

@@ -38,9 +38,9 @@ public static class FinanceSourcePolicy
     {
         using var d=JsonDocument.Parse(json); var r=d.RootElement;
         var bound=r.TryGetProperty("requiredProfile",out var v);
-        if ((FinanceSourceProfiles.IsMonthlyRa(profile.Code) && !bound)
+        if (((FinanceSourceProfiles.IsMonthlyRa(profile.Code) || profile.Code==FinanceSourceProfiles.PoExportCode) && !bound)
             || (bound && (v.ValueKind!=JsonValueKind.String || v.GetString()!=profile.Code || policy.PeriodMode!="SELECTED_MONTH"))
-            || (profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode && !IsExactMonth(policy)))
+            || ((profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode || profile.Code==FinanceSourceProfiles.PoExportCode) && !IsExactMonth(policy)))
             throw new PoImportFault(409,"MONTHLY_PROFILE_REQUIRED","Select the template assigned to this monthly requirement.");
     }
     public static FinanceParsePolicy Frozen(string options,FinanceSourceProfile profile)
@@ -53,8 +53,8 @@ public static class FinanceSourcePolicy
         var policy = new FinanceParsePolicy(r.GetProperty("periodMode").GetString()!,DateOnly.ParseExact(r.GetProperty("startDate").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
             DateOnly.ParseExact(r.GetProperty("endDateExclusive").GetString()!,"yyyy-MM-dd",CultureInfo.InvariantCulture),
             r.GetProperty("allowCachedAmountFormulas").GetBoolean(),r.GetProperty("maxRows").GetInt32());
-        if(profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode && !IsExactMonth(policy))
-            throw new InvalidOperationException("Frozen corrected monthly RA requires an exact calendar month.");
+        if((profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode || profile.Code==FinanceSourceProfiles.PoExportCode) && !IsExactMonth(policy))
+            throw new InvalidOperationException("Frozen profile requires an exact calendar month.");
         return policy;
     }
 }

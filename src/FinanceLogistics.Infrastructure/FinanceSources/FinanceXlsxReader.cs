@@ -61,9 +61,19 @@ internal static class FinanceXlsxReader
         if(zip.Entries.Count>2000||zip.Entries.Sum(x=>x.Length)>50L*1024*1024||zip.Entries.Select(x=>x.FullName).Distinct().Count()!=zip.Entries.Count)
             throw new InvalidDataException("XLSX expansion/duplicate-part limit.");
         var book=Xml(zip,"xl/workbook.xml");var sheets=book.Root?.Element(S+"sheets")?.Elements(S+"sheet").ToArray()??[];
-        if(sheets.Length!=1 || (string?)sheets[0].Attribute("state") is not (null or "visible"))
+        var visible = sheets.Where(s => (string?)s.Attribute("state") is null or "visible").ToArray();
+        // PO_EXPORT source report contains hidden supporting worksheets. Only EXPORT
+        // is read; never copy or parse the hidden sheets into a site handoff.
+        if(visible.Length!=1 || (profile.Code!=FinanceSourceProfiles.PoExportCode && sheets.Length!=1)
+            || sheets.Any(s => (string?)s.Attribute("state") is not (null or "visible" or "hidden" or "veryHidden")))
             throw new InvalidDataException("Expected exactly one visible worksheet.");
-        var actualSheet=(string?)sheets[0].Attribute("name")??"";
+        var selectedSheet = visible[0];
+        if(profile.Code==FinanceSourceProfiles.PoExportCode &&
+           (sheets.Select(s => (string?)s.Attribute("name")).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=sheets.Length
+            || sheets.Select(s => (string?)s.Attribute(R+"id")).Distinct(StringComparer.Ordinal).Count()!=sheets.Length
+            || sheets.Any(s => string.IsNullOrWhiteSpace((string?)s.Attribute("name")) || string.IsNullOrWhiteSpace((string?)s.Attribute(R+"id")))))
+            throw new InvalidDataException("Invalid/repeated worksheet identity.");
+        var actualSheet=(string?)selectedSheet.Attribute("name")??"";
         var manual=FinanceWorkbookFormats.IsCurrent(profile) && FinanceSourceProfiles.IsManualSheet(profile,actualSheet);
         if(manual) profile=actualSheet==FinanceSourceProfiles.SprCompactManualSheet?FinanceSourceProfiles.SupplierPasteInput(profile,false):
             actualSheet==FinanceSourceProfiles.SprLegacyManualSheet?FinanceSourceProfiles.SupplierPasteInput(profile,true):FinanceSourceProfiles.ManualInput(profile);
@@ -78,7 +88,7 @@ internal static class FinanceXlsxReader
             !Regex.IsMatch(actualSheet,@"^20[0-9]{2} "+currency+"$",RegexOptions.CultureInvariant))
             throw new InvalidDataException($"Unexpected worksheet name: {actualSheet}.");
         var links=Xml(zip,"xl/_rels/workbook.xml.rels").Root?.Elements(P+"Relationship").ToArray()??[];
-        var selected=links.Where(x=>(string?)x.Attribute("Id")== (string?)sheets[0].Attribute(R+"id")).ToArray();
+        var selected=links.Where(x=>(string?)x.Attribute("Id")== (string?)selectedSheet.Attribute(R+"id")).ToArray();
         if(selected.Length!=1||(string?)selected[0].Attribute("TargetMode")=="External"||(string?)selected[0].Attribute("Type")!=R.NamespaceName+"/worksheet")throw new InvalidDataException();
         var sheet=Xml(zip,Part((string?)selected[0].Attribute("Target")??""));
         var shared=links.Where(x=>(string?)x.Attribute("Type")==R.NamespaceName+"/sharedStrings").ToArray();

@@ -403,6 +403,72 @@ if(raR1Index>=0)
  foreach(var issue in actual.Issues.Where(i=>i.Severity=="ERROR"&&i.Code!="WRONG_COVERAGE").Take(15))Console.WriteLine($"ERROR {issue.Code} row={issue.RecordNumber} column={issue.Column}");
  Check(actual.Rows.Count==22 && actual.DataRows==22 && typed==3 && coverage==19 && actual.Errors==19,"RA real multi-month workbook rejected for January, all 22 raw rows retained");
 }
+// M1.03.02A: new Finance export parser only. The runtime catalog remains inactive.
+{
+ var p=FinanceSourceProfiles.PoExport;
+ var month=new FinanceParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false);
+ Dictionary<int,Dictionary<int,Cell>> ExportRows()
+ {
+     var rows=Fixture.Rows(p);
+     rows[2][3]=new("ABCV0001 - TEST"); rows[3][3]=new("ABCX0002 - TEST");
+     rows[2][18]=new(" - "); rows[2][22]=new("0","b"); rows[3][22]=new("1","b");
+     rows[2][8]=new("01/03/2026"); rows[2][6]=new(null);
+     return rows;
+ }
+ Check(p.Fields.Length==22 && p.Width==22 && p.Sheet=="EXPORT" && p.CoverageProperty=="CreatedDate","PO_EXPORT exact 22-column profile");
+ Check(FinanceSourceProfiles.Get("PO_EXPORT",FinanceSourceProfiles.PoExportCode)==p,"PO_EXPORT explicit parser profile registered");
+ try{FinanceSourceProfiles.Get("PO_EXPORT");Check(false,"PO_EXPORT inactive runtime");}catch(PoImportFault e){Check(e.Status==404,"PO_EXPORT unavailable to default runtime factory until activation");}
+ var exportParsed=Parse(p,ExportRows(),month);
+ Check(exportParsed.Errors==0 && exportParsed.DataRows==2 && exportParsed.Rows.All(r=>r.Line is not null),"PO_EXPORT typed rows: both sites, CreatedDate not IssuedDate");
+ Check(FinanceSourceProfiles.ResolvePoExportSite((string?)exportParsed.Rows[0].Line!["OrderReference"])=="1000" && FinanceSourceProfiles.ResolvePoExportSite((string?)exportParsed.Rows[1].Line!["OrderReference"])=="6000","PO_EXPORT fourth character routes sites");
+ Check(FinanceSourceProfiles.ResolvePoExportSite("ABCv") == "6000" && FinanceSourceProfiles.ResolvePoExportSite(" AB ")==null,"PO_EXPORT uppercase V exact, short order rejected");
+ Check(exportParsed.Rows[0].Line!["NoCharge"] is false && exportParsed.Rows[1].Line!["NoCharge"] is true && exportParsed.Rows[0].Line!["Discount"] is null && exportParsed.Rows[0].Cells.Any(c=>c.Ordinal==18 && c.Text?.Trim()=="-") && exportParsed.Issues.Any(i=>i.Code=="DISCOUNT_PLACEHOLDER"),"PO_EXPORT Boolean and raw discount dash preserved");
+ var rows=ExportRows(); rows[2][3]=new("ABC");
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="INVALID_SALES_ORDER_NO"),"PO_EXPORT short order fails");
+ rows=ExportRows(); rows[2][3]=new(null);
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="REQUIRED"),"PO_EXPORT blank order fails");
+ rows=ExportRows(); rows[2][7]=new("01/03/2026");
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="WRONG_COVERAGE"),"PO_EXPORT rejects next month");
+ rows=ExportRows(); rows[2][7]=new(null);
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="REQUIRED"),"PO_EXPORT requires CreatedDate");
+ rows=ExportRows(); rows[2][22]=new("maybe");
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="INVALID_BOOLEAN"),"PO_EXPORT invalid Boolean fails");
+ rows=ExportRows(); rows[2][17]=new("1.25","n","1+0.25");
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="FORMULA_UNSUPPORTED"),"PO_EXPORT formulas blocked");
+ rows=ExportRows(); rows[2][23]=new("extra");
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="UNMAPPED_CELL"&&i.Severity=="ERROR"),"PO_EXPORT extra data column fails");
+ rows=ExportRows(); rows[1][3]=new("Wrong header");
+ Check(Parse(p,rows,month).Issues.Any(i=>i.Code=="HEADER_MISMATCH"),"PO_EXPORT wrong header fails");
+ rows=ExportRows(); rows[3]=new(rows[2]);
+ exportParsed=Parse(p,rows,month);
+ Check(exportParsed.Errors==0 && exportParsed.DataRows==2 && exportParsed.Rows.All(r=>r.Line is not null) && exportParsed.Issues.Any(i=>i.Code=="DUPLICATE_ROW"),"PO_EXPORT duplicate rows retained");
+ Check(Parse(p,ExportRows(),month with {PeriodMode="YEAR_TO_PERIOD"}).Issues.Any(i=>i.Code=="PERIOD_POLICY_UNSUPPORTED"),"PO_EXPORT rejects YTD");
+ Check(Parse(p,ExportRows(),month with {EndExclusive=new(2026,2,20)}).Issues.Any(i=>i.Code=="PERIOD_POLICY_UNSUPPORTED"),"PO_EXPORT rejects partial month");
+ Check(Parse(p,ExportRows(),month,extension:".xlsm").Errors>0,"PO_EXPORT XLSX only");
+ using(var book=Fixture.Write(p,ExportRows(),extraSheetState:"hidden"))
+ {
+     exportParsed=parser.Parse(book,"fixture.xlsx",p.SourceCode,month,profileCode:p.Code);
+     Check(exportParsed.Errors==0 && exportParsed.DataRows==2 && exportParsed.Rows.All(r=>r.SheetName=="EXPORT"),"PO_EXPORT ignores hidden supporting worksheet");
+ }
+ using(var book=Fixture.Write(p,ExportRows(),extraSheetState:"visible"))
+     Check(parser.Parse(book,"fixture.xlsx",p.SourceCode,month,profileCode:p.Code).Errors>0,"PO_EXPORT rejects second visible sheet");
+ using(var book=Fixture.Write(p with {Sheet="WRONG"},ExportRows()))
+     Check(parser.Parse(book,"fixture.xlsx",p.SourceCode,month,profileCode:p.Code).Errors>0,"PO_EXPORT wrong sheet rejected");
+ var old=FinanceSourceProfiles.Get("EX_USD");
+ using(var book=Fixture.Write(old,Fixture.Rows(old),extraSheetState:"hidden"))
+     Check(parser.Parse(book,"fixture.xlsx",old.SourceCode,month,profileCode:old.Code).Errors>0,"Legacy Finance still rejects hidden extra sheets");
+ var privateExportIndex=Array.IndexOf(args,"--po-export-sample");
+ if(privateExportIndex>=0)
+ {
+     if(privateExportIndex+1>=args.Length)throw new ArgumentException("--po-export-sample requires the original sample path.");
+     using var input=File.OpenRead(args[privateExportIndex+1]);
+     var actual=parser.Parse(input,"sample.xlsx",p.SourceCode,new FinanceParsePolicy("SELECTED_MONTH",new(2026,1,1),new(2026,2,1),false),profileCode:p.Code);
+     Console.WriteLine($"PO_EXPORT SAMPLE Data={actual.DataRows} Typed={actual.Rows.Count(r=>r.Line is not null)} Errors={actual.Errors} Warnings={actual.Warnings}");
+     foreach(var issue in actual.Issues.Where(i=>i.Severity=="ERROR").Take(15))Console.WriteLine($"ERROR {issue.Code} row={issue.RecordNumber} column={issue.Column}");
+     Check(actual.Errors==0 && actual.DataRows==1 && actual.Rows.All(r=>r.Line is not null && r.SheetName=="EXPORT"),"PO_EXPORT supplied January sample: one typed row, hidden sheets excluded");
+ }
+ Console.WriteLine("M10302A_PO_EXPORT_PARSER_PASS");
+}
 Console.WriteLine($"Completed {checks} checks. SQL/AD/Windows/concurrency integration is a separate required gate.");
 return 0;
 record Cell(string? Value,string Type="inlineStr",string? Formula=null,string? FormulaKind=null,string? SharedId=null,string? Range=null);
@@ -420,15 +486,17 @@ static class Fixture
   return rows;
  }
  static string Label(int c){var t="";for(;c>0;c=(c-1)/26)t=(char)('A'+(c-1)%26)+t;return t;}
- public static MemoryStream Write(FinanceSourceProfile p,Dictionary<int,Dictionary<int,Cell>> rows,string[]? merges=null)
+ public static MemoryStream Write(FinanceSourceProfile p,Dictionary<int,Dictionary<int,Cell>> rows,string[]? merges=null,string? extraSheetState=null)
  {
   var stream=new MemoryStream();using(var zip=new ZipArchive(stream,ZipArchiveMode.Create,true))
   {
    void Add(string path,string text){using var writer=new StreamWriter(zip.CreateEntry(path).Open());writer.Write(text);}
    Add("[Content_Types].xml","<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>");
    Add("_rels/.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
-   Add("xl/workbook.xml",$"<workbook xmlns=\"{S}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"{p.Sheet}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
-   Add("xl/_rels/workbook.xml.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
+   var extra=extraSheetState is null?"":$"<sheet name=\"Supporting\" sheetId=\"2\" state=\"{extraSheetState}\" r:id=\"rId2\"/>";
+   Add("xl/workbook.xml",$"<workbook xmlns=\"{S}\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>{extra}<sheet name=\"{p.Sheet}\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
+   Add("xl/_rels/workbook.xml.rels",("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>").Replace("</Relationships>",extraSheetState is null?"</Relationships>":"<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>"));
+   if(extraSheetState is not null)Add("xl/worksheets/sheet2.xml",$"<worksheet xmlns=\"{S}\"><sheetData><row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>DO NOT IMPORT</t></is></c></row></sheetData></worksheet>");
    var sheet=new XElement(S+"worksheet",new XElement(S+"sheetData",rows.OrderBy(x=>x.Key).Select(row=>new XElement(S+"row",new XAttribute("r",row.Key),row.Value.OrderBy(x=>x.Key).Select(pair=>{
     var c=pair.Value;var cell=new XElement(S+"c",new XAttribute("r",Label(pair.Key)+row.Key),new XAttribute("t",c.Type));
     if(c.Formula is not null){var f=new XElement(S+"f",c.Formula);if(c.FormulaKind is not null)f.Add(new XAttribute("t",c.FormulaKind));if(c.SharedId is not null)f.Add(new XAttribute("si",c.SharedId));if(c.Range is not null)f.Add(new XAttribute("ref",c.Range));cell.Add(f);}

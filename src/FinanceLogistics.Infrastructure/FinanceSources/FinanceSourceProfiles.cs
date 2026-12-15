@@ -1,6 +1,6 @@
 using FinanceLogistics.Application.Imports;
 namespace FinanceLogistics.Infrastructure.FinanceSources;
-public enum FinanceFieldKind { Text, Identifier, Currency, Number, Date }
+public enum FinanceFieldKind { Text, Identifier, Currency, Number, Date, Boolean }
 public sealed record FinanceField(string Property, string Header, int Column, FinanceFieldKind Kind, int MaxLength, bool Required, int HeaderColumn);
 public sealed record FinanceSourceProfile(string SourceCode, string Code, string Sheet, int HeaderStart, int HeaderEnd, int DataStart, int Width, string Table, string CoverageProperty, FinanceField[] Fields)
 {
@@ -209,5 +209,39 @@ public static class FinanceSourceProfiles
         Fields=MonthlyRa.Fields.Select(f=>f.Property=="ReceiptDate" ? f with { Header="Receipt Date" } : f).ToArray()
     };
     public static bool IsMonthlyRa(string code) => code is MonthlyRaCode or CorrectedMonthlyRaCode;
-    public static IEnumerable<FinanceSourceProfile> Registered => All.Append(MonthlyRa).Append(CorrectedMonthlyRa);
+    // Prepared but not exposed by Get(source) / API until the activation milestone.
+    // Only explicit profile lookup is supported in this checkpoint.
+    public const string PoExportCode = "PO_EXPORT_XLSX_V1_MONTHLY";
+    public static readonly FinanceSourceProfile PoExport = new("PO_EXPORT", PoExportCode, "EXPORT", 1, 1, 2, 22, "PoExportLine", "CreatedDate", [
+        new("SequenceReference", "STT\nNo.", 1, FinanceFieldKind.Identifier, 500, false, 1),
+        new("CustomerCode", "Mã khách hàng\nCustomer code No.", 2, FinanceFieldKind.Identifier, 500, false, 2),
+        new("OrderReference", "Mã đơn hàng\nSales order No.", 3, FinanceFieldKind.Identifier, 500, true, 3),
+        new("CustomerName", "Tên khách hàng\nCustomer name", 4, FinanceFieldKind.Text, 4000, false, 4),
+        new("Address", "Địa chỉ\nCustomer address", 5, FinanceFieldKind.Text, 4000, false, 5),
+        new("TaxNumber", "Mã số thuế\nTax identification No.", 6, FinanceFieldKind.Identifier, 500, false, 6),
+        new("CreatedDate", "Ngày tạo lập\nCreated date", 7, FinanceFieldKind.Date, 0, true, 7),
+        new("IssuedDate", "Ngày phát hành\nIssued date", 8, FinanceFieldKind.Date, 0, false, 8),
+        new("InvoiceSeries", "Ký hiệu\nInvoice code", 9, FinanceFieldKind.Identifier, 500, false, 9),
+        new("InvoiceNumber", "Số hóa đơn GTGT\nInvoice No.", 10, FinanceFieldKind.Identifier, 500, false, 10),
+        new("InvoiceStatus", "Trạng thái\nInvoice status", 11, FinanceFieldKind.Text, 4000, false, 11),
+        new("PaymentMethod", "Hình thức thanh toán\nPayment methods", 12, FinanceFieldKind.Text, 4000, false, 12),
+        new("ProductDescription", "Tên sản phẩm\nGoods description", 13, FinanceFieldKind.Text, 4000, false, 13),
+        new("UnitOfMeasure", "Đơn vị tính\nUnit", 14, FinanceFieldKind.Text, 4000, false, 14),
+        new("Quantity", "Số lượng\nQuantity", 15, FinanceFieldKind.Number, 0, false, 15),
+        new("UnitPrice", "Đơn giá\nUnit price", 16, FinanceFieldKind.Number, 0, false, 16),
+        new("Amount", "Thành tiền\nAmount", 17, FinanceFieldKind.Number, 0, false, 17),
+        new("Discount", "Chiết khấu\nDiscount", 18, FinanceFieldKind.Number, 0, false, 18),
+        new("VatRate", "Thuế GTGT\nVAT rate", 19, FinanceFieldKind.Text, 4000, false, 19),
+        new("VatAmount", "Tiền thuế\nVAT amount", 20, FinanceFieldKind.Number, 0, false, 20),
+        new("TotalAmount", "Tổng cộng\nTotal amount", 21, FinanceFieldKind.Number, 0, false, 21),
+        new("NoCharge", "Không tính tiền\nStatus", 22, FinanceFieldKind.Boolean, 0, false, 22),
+    ]);
+    // Classification uses the fourth character of the normalized order reference.
+    // Do not split composite references or infer a site from customer/invoice fields.
+    public static string? ResolvePoExportSite(string? orderReference)
+    {
+        var order = orderReference?.Trim();
+        return string.IsNullOrEmpty(order) || order.Length < 4 ? null : order[3] == 'V' ? "1000" : "6000";
+    }
+    public static IEnumerable<FinanceSourceProfile> Registered => All.Append(MonthlyRa).Append(CorrectedMonthlyRa).Append(PoExport);
 }

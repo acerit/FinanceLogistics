@@ -28,6 +28,10 @@ public sealed class FinanceFileParser
         try
         {
             var extension=Path.GetExtension(fileName).ToLowerInvariant();
+            var poExport = p.Code==FinanceSourceProfiles.PoExportCode;
+            if(poExport && extension!=".xlsx")throw new InvalidDataException("PO_EXPORT requires XLSX.");
+            if(poExport && !FinanceSourcePolicy.IsExactMonth(policy))
+            {result.Issues.Add(new("ERROR","PERIOD_POLICY_UNSUPPORTED",null,"PO_EXPORT requires an exact calendar month."));return result;}
             if(extension!=".xlsx" && (!FinanceWorkbookFormats.IsCurrent(p) || !FinanceSourcePolicy.IsExactMonth(policy)))throw new InvalidDataException("New formats require an exact R1 month.");
             if(policy.MaxRows<1||policy.MaxRows>FinanceSourceProfiles.MaxRows||policy.EndExclusive<=policy.Start
                 ||policy.PeriodMode is not ("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException("Invalid parsing policy.");
@@ -93,7 +97,7 @@ public sealed class FinanceFileParser
                     && book.SupplierPayeeMergedRows?.Contains(record)==true && HasContent(24) && !HasContent(25);
                 foreach(var extra in cells.Where(x=>!(payeeAtX&&x.Key==24)&&!p.Fields.Any(f=>f.Column==x.Key)&&(!string.IsNullOrWhiteSpace(x.Value.Value)||x.Value.Raw.Formula is not null)))
                 {
-                    var severity=extra.Key>p.Width?"WARNING":"ERROR";
+                    var severity=!poExport&&extra.Key>p.Width?"WARNING":"ERROR";
                     Issue(severity,"UNMAPPED_CELL",null,$"{extra.Value.Raw.CellReference}: Ô ngoài cột đã định nghĩa được giữ trong dữ liệu gốc. Kiểm tra trước khi xác nhận.");
                     if(extra.Value.Type=="e"||extra.Value.Raw.Formula is not null)Issue("ERROR","UNMAPPED_FORMULA_OR_ERROR",null,$"{extra.Value.Raw.CellReference}: Không chấp nhận công thức/ô lỗi ở cột chưa định nghĩa.");
                 }
@@ -107,6 +111,7 @@ public sealed class FinanceFileParser
                     if(type=="e"){E("EXCEL_CELL_ERROR","Ô Excel đang có lỗi.");values[f.Property]=null;continue;}
                     if(cell?.Raw.Formula is not null)
                     {
+                        if(poExport){E("FORMULA_UNSUPPORTED","PO_EXPORT requires original cell values; no formulas.");values[f.Property]=null;continue;}
                         if(!cell.FormulaSupported){E("FORMULA_UNSUPPORTED","Công thức shared/array chưa được hỗ trợ hoặc nhóm gốc không hợp lệ.");values[f.Property]=null;continue;}
                         var literal=FinanceXlsxReader.Literal(cell.EffectiveFormula??"");
                         bool isRa=p.SourceCode=="RECEIPT_APPLICATION";
@@ -134,10 +139,17 @@ public sealed class FinanceFileParser
                     }
                     if(string.IsNullOrWhiteSpace(text))
                     {values[f.Property]=null;if(f.Required)E("REQUIRED","Ô bắt buộc đang trống. Không tự điền 0.");continue;}
-                    if(type is not ("n" or "s" or "str" or "inlineStr" or "d"))
+                    if(poExport && f.Property=="Discount" && text.Trim()=="-" && type is ("s" or "str" or "inlineStr"))
+                    {values[f.Property]=null;W("DISCOUNT_PLACEHOLDER","Discount dash retained in raw data; typed value is null, not zero.");continue;}
+                    if(type is not ("n" or "s" or "str" or "inlineStr" or "d" or "b") || type=="b" && f.Kind!=FinanceFieldKind.Boolean)
                     {values[f.Property]=null;E("CELL_TYPE_UNSUPPORTED","Kiểu ô chưa được hỗ trợ, không tự đổi Boolean thành số.");continue;}
                     switch(f.Kind)
                     {
+                        case FinanceFieldKind.Boolean:
+                            if(text=="1"||text.Equals("true",StringComparison.OrdinalIgnoreCase))values[f.Property]=true;
+                            else if(text=="0"||text.Equals("false",StringComparison.OrdinalIgnoreCase))values[f.Property]=false;
+                            else {E("INVALID_BOOLEAN","Expected TRUE/FALSE or 1/0.");values[f.Property]=null;}
+                            break;
                         case FinanceFieldKind.Number:
                             if(!TryExactDecimal(text,out var number)){E("DECIMAL_PRECISION","Cần số chính xác, tối đa 20 chữ số nguyên/18 số lẻ và nằm trong .NET decimal. Không tự làm tròn, không dấu phân cách hàng nghìn.");values[f.Property]=null;}
                             else values[f.Property]=number;
@@ -167,6 +179,8 @@ public sealed class FinanceFileParser
                             values[f.Property]=normalized;break;
                     }
                 }
+                if(poExport && values.GetValueOrDefault("OrderReference") is string order && FinanceSourceProfiles.ResolvePoExportSite(order) is null)
+                    Issue("ERROR","INVALID_SALES_ORDER_NO",p.Fields.Single(f=>f.Property=="OrderReference"),"Sales order No. must contain at least four characters.");
                 if(values.GetValueOrDefault(p.CoverageProperty) is DateOnly day&&(day<policy.Start||day>=policy.EndExclusive))
                     Issue("ERROR","WRONG_COVERAGE",p.Fields.Single(x=>x.Property==p.CoverageProperty),$"Ngày phải từ {policy.Start:yyyy-MM-dd} đến trước {policy.EndExclusive:yyyy-MM-dd}; không tự bỏ dòng ngoài phạm vi.");
                 if(values.Values.OfType<decimal>().Any(x=>x<0))Issue("WARNING","NEGATIVE_VALUE",null,"Có số âm; giữ nguyên để Finance xác nhận điều chỉnh/hoàn trả/bù trừ.");

@@ -2,6 +2,7 @@ export type Workspace = 'Finance' | 'Site 1000' | 'Site 6000' | 'IT';
 export type Source = {code:string; label:string; scope:string; workspace:Workspace; date:string; family:'po'|'finance'|'nk'|'trade'; snapshot?:boolean};
 export const SOURCES:Source[] = [
   {code:'PO_UPDATED',label:'PO_IMPORT',scope:'FINANCE_SHARED',workspace:'Finance',date:'Transaction Date',family:'po'},
+  {code:'PO_EXPORT',label:'PO_EXPORT',scope:'FINANCE_SHARED',workspace:'Finance',date:'Created Date',family:'finance'},
   {code:'AP_REPORT',label:'AP Report',scope:'FINANCE_SHARED',workspace:'Finance',date:'GL Date',family:'finance'},
   {code:'RECEIPT_APPLICATION',label:'Receipt Application',scope:'FINANCE_SHARED',workspace:'Finance',date:'Apply GL Date',family:'finance'},
   {code:'SUPPLIER_PAYMENT_REGISTER',label:'Supplier Payment Register',scope:'FINANCE_SHARED',workspace:'Finance',date:'Payment Date',family:'finance'},

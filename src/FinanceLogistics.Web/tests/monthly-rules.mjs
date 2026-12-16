@@ -14,9 +14,17 @@ assert.equal(sourceLabel('PO_UPDATED'),'PO_IMPORT');
 assert.equal(sourcePath('PO_UPDATED'),'/po-upload.html');
 assert.equal(sourcePath('PO_IMPORT'),null);
 console.log('PASS: PO_IMPORT presentation, legacy source identity and routes preserved.');
-assert.equal(SOURCES.length,15);
-assert.equal(new Set(SOURCES.map(s=>s.code)).size,15);
-for(const [workspace,count] of [['Finance',6],['Site 1000',5],['Site 6000',4]])assert.equal(SOURCES.filter(s=>s.workspace===workspace).length,count);
+const exp=SOURCES.filter(s=>s.code==='PO_EXPORT');
+assert.equal(exp.length,1);
+assert.equal(exp[0].family,'finance');
+assert.equal(exp[0].workspace,'Finance');
+assert.equal(exp[0].scope,'FINANCE_SHARED');
+assert.equal(exp[0].date,'Created Date');
+assert.equal(apiBase(exp[0]),'/api/finance/PO_EXPORT');
+assert.equal(periodBase(exp[0]),'/api/finance/PO_EXPORT/periods');
+assert.equal(SOURCES.length,16);
+assert.equal(new Set(SOURCES.map(s=>s.code)).size,16);
+for(const [workspace,count] of [['Finance',7],['Site 1000',5],['Site 6000',4]])assert.equal(SOURCES.filter(s=>s.workspace===workspace).length,count);
 for(const s of SOURCES){
   assert.ok(apiBase(s).startsWith('/api/'));assert.ok(periodBase(s).startsWith('/api/'));
   if(s.snapshot){assert.match(validateDate('','2026-02',true),/Snapshot/);continue;}
@@ -29,4 +37,4 @@ for(const s of SOURCES){
 }
 assert.equal(validateDate('2028-02-29','2028-02'),'Valid reporting period');
 assert.equal(validateDate('2027-01-01','2026-12'),'Date is outside the selected reporting period');
-console.log('PASS: 15 source descriptors; 14 monthly sources, 1 snapshot; date boundaries, missing dates, leap year and year transition. UI rule preview only, not backend parser tests.');
+console.log('PASS: 16 source descriptors; 15 monthly sources, 1 snapshot; date boundaries, missing dates, leap year and year transition. UI rule preview only, not backend parser tests.');

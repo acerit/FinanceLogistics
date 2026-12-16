@@ -22,7 +22,7 @@ export async function checkNativeXlsx(file:Blob){
  if([0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1].every((n,i)=>h[i]===n))throw Error('Unsupported protected or legacy Excel container. Use an IT-authorized native XLSX export.');
  if(h[0]!==0x50||h[1]!==0x4b||h[2]!==3||h[3]!==4)throw Error('Not a native XLSX workbook.');
 }
-const ordinary=new Set(['AP_REPORT','RECEIPT_APPLICATION','SUPPLIER_PAYMENT_REGISTER','EX_VND','EX_USD']);
+const ordinary=new Set(['PO_EXPORT','AP_REPORT','RECEIPT_APPLICATION','SUPPLIER_PAYMENT_REGISTER','EX_VND','EX_USD']);
 export function canConfirmFinance(s:LiveSession,source:Source,r:Requirement,t:Template,b:Batch,latestId:string|undefined){
  return validId(b.batchId)&&validId(r.requirementId)&&currentTemplate(source,t)&&((ordinary.has(source.code)&&source.scope==='FINANCE_SHARED')||(['nk','trade'].includes(source.family)&&/^SITE_(1000|6000)$/.test(source.scope)))&&s.user.permissions.includes('sources.confirm')&&s.sources.some(x=>x.code===source.code&&x.scope===source.scope)&&r.sourceCode===source.code&&r.scopeCode===source.scope&&r.periodStatus==='OPEN'&&b.requirementId===r.requirementId&&b.batchId===latestId&&b.profile===t.profile&&t.versionNo===990001&&b.periodMode===(source.snapshot?'AS_OF_SNAPSHOT':'SELECTED_MONTH')&&b.periodStatus==='OPEN'&&b.status==='READY'&&b.jobStatus==='SUCCEEDED'&&b.errorCount===0&&Number.isInteger(b.totalRows)&&b.totalRows>0&&Number.isInteger(b.warningCount)&&b.warningCount>=0&&typeof b.requirementRowVersion==='string'&&/^[A-Za-z0-9+/]{11}=$/.test(b.requirementRowVersion);
 }

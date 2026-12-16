@@ -227,6 +227,16 @@ foreach (var httpAttempt in new[] {(true,false,true,false,"OFFLINE-TEST-ONLY",ht
     catch (InvalidOperationException) { refused = true; }
     Check(refused,"Invalid HTTP business exception rejected");
 }
+// Standing policies are explicit and independent. Old bounded checks above remain unchanged.
+Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateLegacyRisk(true,null,null,httpNow,standing:true) is null, "Explicit standing legacy policy does not expire");
+Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateInternalHttpBusiness(true,true,true,true,null,null,httpNow,standing:true) is null, "Explicit standing HTTP policy does not expire");
+foreach (var standingAttempt in new[] { (false,true,true,true), (true,false,true,true) })
+{
+    var refused = false;
+    try { FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateInternalHttpBusiness(standingAttempt.Item1,standingAttempt.Item2,standingAttempt.Item3,standingAttempt.Item4,null,null,httpNow,standing:true); }
+    catch (InvalidOperationException) { refused = true; }
+    Check(refused, "Standing policy still rejects incompatible transport or disabled business writes");
+}
 Console.WriteLine("INTERNAL_HTTP_POLICY_OFFLINE_CHECKS_PASS");
 Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateInternalHttpPort(false, null, null) == 80,
     "HTTPS remains default with no HTTP configuration");

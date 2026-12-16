@@ -16,11 +16,11 @@ public sealed class ServerUatGuard
     public const string ConfigurationRoot = @"E:\FinanceLogisticsData\UAT\Configuration";
     public const string TargetServerName = @"VNSGNWAPP1\SQLSERVER";
     public const string LocalSqlDataSource = @"lpc:VNSGNWAPP1\SQLSERVER";
-    // Legacy NPOI 2.7.5: writes still require separate dependency approval.
+    // Legacy NPOI 2.7.5: require a bounded exception or an explicitly selected standing policy.
     // The original Kerberos diagnostic remains read-only. Local SQL is a separate opt-in.
-    public static DateTimeOffset? ValidateLegacyRisk(bool writes, string? approval, string? expires, DateTimeOffset now)
+    public static DateTimeOffset? ValidateLegacyRisk(bool writes, string? approval, string? expires, DateTimeOffset now, bool standing = false)
     {
-        if (!writes) return null;
+        if (!writes || standing) return null;
         if (string.IsNullOrWhiteSpace(approval) || approval.TrimStart().StartsWith("<") ||
             !DateTimeOffset.TryParseExact(expires, "O", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var until) || until <= now || until > now.AddDays(7))
@@ -35,8 +35,9 @@ public sealed class ServerUatGuard
     private readonly bool standingLocalSql;
     public bool LocalSqlTls => standingLocalSql || localSqlTlsUntil.HasValue;
     private readonly DateTimeOffset? internalHttpBusinessUntil;
+    private readonly bool standingHttpBusiness;
     public bool InternalHttp { get; }
-    public bool InternalHttpBusiness => InternalHttp && internalHttpBusinessUntil.HasValue && IsCurrent;
+    public bool InternalHttpBusiness => InternalHttp && (standingHttpBusiness || internalHttpBusinessUntil.HasValue) && IsCurrent;
     public int HttpPort { get; }
     public int HttpsPort { get; }
     public bool DiagnosticTls => tlsExceptionUntil.HasValue;
@@ -112,8 +113,8 @@ public sealed class ServerUatGuard
     public string HostName { get; }
     private readonly bool writesEnabled;
     public bool WritesEnabled => writesEnabled && IsCurrent;
-    private ServerUatGuard(string serverName, string hostName, bool writesEnabled, string expectedLogin, DateTimeOffset? tlsExceptionUntil, DateTimeOffset? dependencyExceptionUntil, DateTimeOffset? localSqlTlsUntil, bool standingLocalSql, bool internalHttp, int httpPort, int httpsPort, DateTimeOffset? internalHttpBusinessUntil)
-    { this.serverName = serverName; HostName = hostName; this.writesEnabled = writesEnabled; this.expectedLogin = expectedLogin; this.tlsExceptionUntil = tlsExceptionUntil; this.dependencyExceptionUntil = dependencyExceptionUntil; this.localSqlTlsUntil = localSqlTlsUntil; this.standingLocalSql = standingLocalSql; InternalHttp = internalHttp; HttpPort = httpPort; HttpsPort = httpsPort; this.internalHttpBusinessUntil = internalHttpBusinessUntil; }
+    private ServerUatGuard(string serverName, string hostName, bool writesEnabled, string expectedLogin, DateTimeOffset? tlsExceptionUntil, DateTimeOffset? dependencyExceptionUntil, DateTimeOffset? localSqlTlsUntil, bool standingLocalSql, bool internalHttp, int httpPort, int httpsPort, DateTimeOffset? internalHttpBusinessUntil, bool standingHttpBusiness)
+    { this.serverName = serverName; HostName = hostName; this.writesEnabled = writesEnabled; this.expectedLogin = expectedLogin; this.tlsExceptionUntil = tlsExceptionUntil; this.dependencyExceptionUntil = dependencyExceptionUntil; this.localSqlTlsUntil = localSqlTlsUntil; this.standingLocalSql = standingLocalSql; InternalHttp = internalHttp; HttpPort = httpPort; HttpsPort = httpsPort; this.internalHttpBusinessUntil = internalHttpBusinessUntil; this.standingHttpBusiness = standingHttpBusiness; }
 
     public static ServerUatGuard? Create(string environment, Func<string, string?> config, string connectionString, string storage)
     {
@@ -137,15 +138,17 @@ public sealed class ServerUatGuard
         var worker = Flag(config, "ServerUat:WorkerEnabled");
         var approval = config("ServerUat:SecurityApprovalReference");
         if (worker && !writes) throw new InvalidOperationException("SERVER_UAT_DEPENDENCY_OR_WORKER_LOCKED");
-        var dependencyUntil = ValidateLegacyRisk(writes, approval, config("ServerUat:DependencyExceptionExpiresUtc"), DateTimeOffset.UtcNow);
+        var standingLegacyRisk = Flag(config, "ServerUat:StandingLegacyRiskEnabled");
+        var dependencyUntil = ValidateLegacyRisk(writes, approval, config("ServerUat:DependencyExceptionExpiresUtc"), DateTimeOffset.UtcNow, standingLegacyRisk);
         if (!writes && new[] { "ReactPilot:UploadsEnabled", "PoRelease:Enabled", "PoHandoff:DownloadEnabled", "NkHandoff:WritesEnabled" }.Any(k => Flag(config,k)))
             throw new InvalidOperationException("SERVER_UAT_FEATURE_FLAGS_INCONSISTENT");
         var internalHttp = Flag(config, "ServerUat:InternalHttpEnabled");
         var httpPort = ValidateInternalHttpPort(internalHttp, host, config("ServerUat:InternalHttpPort"));
         var httpsPort = ValidateHttpsPort(config("ServerUat:HttpsPort"));
         var httpBusiness = Flag(config, "ServerUat:InternalHttpBusinessEnabled");
+        var standingHttpBusiness = Flag(config, "ServerUat:StandingHttpBusinessEnabled");
         var httpBusinessUntil = ValidateInternalHttpBusiness(internalHttp, httpBusiness, writes, worker,
-            config("ServerUat:InternalHttpBusinessApprovalReference"), config("ServerUat:InternalHttpBusinessExpiresUtc"), DateTimeOffset.UtcNow);
+            config("ServerUat:InternalHttpBusinessApprovalReference"), config("ServerUat:InternalHttpBusinessExpiresUtc"), DateTimeOffset.UtcNow, standingHttpBusiness);
         var exportEnabled = Flag(config, "PoExportHandoff:Enabled");
         var exportSubmission = Flag(config, "PoExportHandoff:SubmissionEnabled");
         if ((exportEnabled && (!writes || (internalHttp && !httpBusiness))) || (exportSubmission && !exportEnabled))
@@ -175,7 +178,7 @@ public sealed class ServerUatGuard
         if (!string.Equals(config("AllowedHosts"), host, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("SERVER_UAT_ALLOWED_HOST_REQUIRED");
         RequireDirectory(storage, StorageRoot);
-        return new(expectedServer!, host, writes, login, until, dependencyUntil, localUntil, standingSql, internalHttp, httpPort, httpsPort, httpBusinessUntil);
+        return new(expectedServer!, host, writes, login, until, dependencyUntil, localUntil, standingSql, internalHttp, httpPort, httpsPort, httpBusinessUntil, httpBusiness && standingHttpBusiness);
     }
     public static void RequireDirectory(string path, string expected)
     {
@@ -186,17 +189,20 @@ public sealed class ServerUatGuard
             if (!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("SERVER_UAT_PRIVATE_DIRECTORY_INVALID");
     }
-    // Plaintext HTTP does not protect credentials or financial data. Explicit, time-bounded
-    // change-management approval is required for anything beyond the connectivity shell.
+    // Plaintext HTTP does not protect credentials or financial data. Default is connectivity-only.
+    // Standing mode is an explicit deployment-owner policy; authorization and transport protection
+    // must be managed outside the application. It does not establish a secure transport.
     public static DateTimeOffset? ValidateInternalHttpBusiness(bool internalHttp, bool enabled, bool writes, bool worker,
-        string? approval, string? expires, DateTimeOffset now)
+        string? approval, string? expires, DateTimeOffset now, bool standing = false)
     {
         if (!enabled)
         {
             if (internalHttp && (writes || worker)) throw new InvalidOperationException("SERVER_UAT_HTTPS_REQUIRED_FOR_WRITES");
             return null;
         }
-        if (!internalHttp || !HasApprovalReference(approval) ||
+        if (!internalHttp) throw new InvalidOperationException("SERVER_UAT_HTTP_BUSINESS_APPROVAL_REQUIRED");
+        if (standing) return null;
+        if (!HasApprovalReference(approval) ||
             !DateTimeOffset.TryParseExact(expires, "O", System.Globalization.CultureInfo.InvariantCulture,
                 System.Globalization.DateTimeStyles.None, out var until) || until <= now || until > now.AddDays(7))
             throw new InvalidOperationException("SERVER_UAT_HTTP_BUSINESS_APPROVAL_REQUIRED");

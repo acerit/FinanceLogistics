@@ -37,7 +37,7 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
         // Fail closed until the 28-column parser AND release binding are implemented.
         if(IsControlledExport && !ExportSubmissionEnabled())throw new PoImportFault(409,"EXPORT_SUBMISSION_LOCKED","Use the released Finance Export workbook. Controlled Export submission is not enabled yet.");
     }
-    private bool ExportSubmissionEnabled()=>environment?.IsDevelopment()==true&&configuration?.GetValue<bool>("PoExportHandoff:Enabled")==true&&configuration?.GetValue<bool>("PoExportHandoff:SubmissionEnabled")==true&&Request.IsHttps&&Request.Host.Host.Equals("localhost",StringComparison.OrdinalIgnoreCase)&&(Request.Host.Port is 7243 or 7245)&&Request.Host.Port==HttpContext.Connection.LocalPort&&HttpContext.Connection.RemoteIpAddress is { } ip&&System.Net.IPAddress.IsLoopback(ip)&&!Request.Headers.ContainsKey("Forwarded")&&!Request.Headers.ContainsKey("X-Forwarded-For")&&!Request.Headers.ContainsKey("X-Forwarded-Host")&&!Request.Headers.ContainsKey("X-Forwarded-Proto");
+    private bool ExportSubmissionEnabled()=>ExportHandoffRuntime.Allows(environment,configuration,HttpContext,submission:true);
     [HttpGet("periods")]
     public async Task<IActionResult> Periods(CancellationToken ct)
     {await RequireAsync("read",ct);return Ok(await Imports.PeriodsAsync(ct));}

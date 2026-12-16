@@ -8,7 +8,7 @@ import ts from 'typescript';
 // Test actual TS adapters with local mock transport; never contact an API or database.
 const out=mkdtempSync(join(tmpdir(),'finlog-pilot-'));
 for(const name of ['sources','pilot-rules','pilot-api']){
- const code=ts.transpileModule(readFileSync(new URL(`../src/${name}.ts`,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/from '(\.\/[^']+)'/g,"from '$1.mjs'").replace(/from "(\.\/[^\"]+)"/g,'from "$1.mjs"');
+ const code=ts.transpileModule(readFileSync(new URL(`../src/${name}.ts`,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replaceAll('../../FinanceLogistics.Api/wwwroot/js/upload-crypto.mjs',new URL('../../FinanceLogistics.Api/wwwroot/js/upload-crypto.mjs',import.meta.url).href).replace(/from '(\.\/[^']+)'/g,"from '$1.mjs'").replace(/from "(\.\/[^\"]+)"/g,'from "$1.mjs"');
  writeFileSync(join(out,name+'.mjs'),code);
 }
 const {SOURCES,apiBase}=await import(pathToFileURL(join(out,'sources.mjs')).href);

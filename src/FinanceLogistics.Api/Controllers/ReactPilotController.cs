@@ -37,9 +37,10 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
         var serverUat = environment.IsEnvironment("UAT");
         var requestAllowed = serverUat
             ? configuration.GetValue<bool>("ServerUat:Enabled") && configuration.GetValue<bool>("ServerUat:WritesEnabled") &&
+              (!configuration.GetValue<bool>("ServerUat:InternalHttpEnabled") || configuration.GetValue<bool>("ServerUat:InternalHttpBusinessEnabled")) &&
               ServerUatGuard.AllowsEndpoint(configuration.GetValue<bool>("ServerUat:InternalHttpEnabled"),
                   configuration.GetValue<int>("ServerUat:InternalHttpPort", 80), Request.IsHttps,
-                  Request.Host.Host, Request.Host.Port, configuration["ServerUat:HostName"] ?? "")
+                  Request.Host.Host, Request.Host.Port, configuration["ServerUat:HostName"] ?? "", ServerUatGuard.ValidateHttpsPort(configuration["ServerUat:HttpsPort"]))
             : environment.IsDevelopment() && Request.IsHttps && string.Equals(Request.Host.Host, "localhost", StringComparison.OrdinalIgnoreCase) &&
               HttpContext.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote);
         if (!requestAllowed || !user.Permissions.Contains("sources.upload") ||
@@ -87,7 +88,7 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
             var source = (await identityStore.SourcesAsync(ct)).SingleOrDefault(x => x.SourceCode == sourceCode && x.ScopeCode == scopeCode);
             if (source is null || !AccessRules.CanAccessSource(user, source, "upload")) return Deny("SOURCE_FORBIDDEN");
             var xk=sourceCode is "XK_1000" or "XK_6000";
-            if(xk && (!environment.IsDevelopment()||!configuration.GetValue<bool>("PoExportHandoff:Enabled")||!configuration.GetValue<bool>("PoExportHandoff:SubmissionEnabled"))) return Deny("EXPORT_SUBMISSION_LOCKED");
+            if(xk && !ExportHandoffRuntime.Allows(environment,configuration,HttpContext,submission:true)) return Deny("EXPORT_SUBMISSION_LOCKED");
             var nk=sourceCode is "NK_1000" or "NK_6000";
             if(nk && (!configuration.GetValue<bool>("PoHandoff:DownloadEnabled") || !configuration.GetValue<bool>("NkHandoff:WritesEnabled"))) return Deny("NK_HANDOFF_LOCKED");
             await using var connection = await database.OpenAsync(ct);

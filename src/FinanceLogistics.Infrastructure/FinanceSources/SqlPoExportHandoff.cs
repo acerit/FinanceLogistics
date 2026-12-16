@@ -24,10 +24,10 @@ public sealed class SqlPoExportHandoff(PoDatabase database)
         LEFT JOIN cfg.TemplateVersion t ON t.TemplateVersionId=b.TemplateVersionId AND t.SourceCode='PO_EXPORT'
         WHERE r.PeriodId=@period AND r.SourceCode='PO_EXPORT' AND r.ScopeCode='FINANCE_SHARED';
         """;
-    private static async Task VerifyDevAsync(SqlConnection c,CancellationToken ct)
+    private static async Task VerifyDatabaseAsync(SqlConnection c,CancellationToken ct)
     {
-        await using var cmd=c.Command("SELECT CASE WHEN DB_NAME()=N'FinanceLogistics_Dev_M1_Portal_Test' AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1 THEN 1 ELSE 0 END;");
-        if(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct))!=1)throw Block("EXPORT_DEV_ONLY");
+        await using var cmd=c.Command($"SELECT CASE WHEN {ServerUatGuard.DatabasePredicate(true)} THEN 1 ELSE 0 END;");
+        if(Convert.ToInt32(await cmd.ExecuteScalarAsync(ct))!=1)throw Block("EXPORT_DATABASE_NOT_ALLOWED");
     }
     private static async Task<Dictionary<string,object?>?> ContextAsync(SqlConnection c,SqlTransaction? tx,int period,CancellationToken ct)
     {
@@ -65,7 +65,7 @@ public sealed class SqlPoExportHandoff(PoDatabase database)
     }
     public async Task<ExportReleaseStatus> FinanceStatusAsync(int period,long actor,CancellationToken ct)
     {
-        await using var c=await database.OpenAsync(ct);await VerifyDevAsync(c,ct);
+        await using var c=await database.OpenAsync(ct);await VerifyDatabaseAsync(c,ct);
         await FinanceSourceSql.RequireFinanceAsync(c,null,actor,"PO_EXPORT",ct);
         return await StatusAsync(c,null,period,ct);
     }
@@ -73,7 +73,7 @@ public sealed class SqlPoExportHandoff(PoDatabase database)
     {
         reason=reason?.Trim();
         if(expectedBatch<=0||reason?.Length>1000)throw new PoImportFault(400,"EXPORT_RELEASE_INPUT_INVALID","Select the active batch and a reason of at most 1000 characters.");
-        await using var c=await database.OpenAsync(ct);await VerifyDevAsync(c,ct);
+        await using var c=await database.OpenAsync(ct);await VerifyDatabaseAsync(c,ct);
         await using var tx=(SqlTransaction)await c.BeginTransactionAsync(ct);
         // Same lock order as Finance Confirm: period -> requirement -> batch.
         await using(var cmd=c.Command("SELECT PeriodId FROM cfg.ReportingPeriod WITH(UPDLOCK,HOLDLOCK) WHERE PeriodId=@period;",tx,("@period",period)))
@@ -132,7 +132,7 @@ public sealed class SqlPoExportHandoff(PoDatabase database)
     private async Task<Dictionary<string,object?>?> SiteAsync(string site,int period,bool includeFile,CancellationToken ct)
     {
         if(site is not ("1000" or "6000"))throw Block("EXPORT_SITE_INVALID");
-        await using var c=await database.OpenAsync(ct);await VerifyDevAsync(c,ct);
+        await using var c=await database.OpenAsync(ct);await VerifyDatabaseAsync(c,ct);
         var columns=includeFile?",rel.Workbook,rel.WorkbookSha256":"";
         await using var cmd=c.Command($"""
             SELECT rel.[RowCount],p.PeriodCode{columns}

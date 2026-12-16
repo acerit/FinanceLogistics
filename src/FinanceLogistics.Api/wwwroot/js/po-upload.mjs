@@ -1,3 +1,4 @@
+import { uploadSha256, uploadUuid } from './upload-crypto.mjs';
 import { STATUS_LABELS as labels } from './ui-labels.mjs';
 import { createIdentityClient } from './api-client.mjs';
 import { needsPolling, previewCells, templatePresentation, coverageLabel } from './po-ui-rules.mjs';
@@ -179,9 +180,9 @@ $('uploadForm').addEventListener('submit', event => { event.preventDefault(); ac
   if (file.size > 10 * 1024 * 1024) throw new Error('The file exceeds 10 MiB.');
   busy = true; controls(); let uploaded;
   try {
-    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))].map(x => x.toString(16).padStart(2, '0')).join('');
+    const hash = await uploadSha256(file);
     const key = `po-pending:${user.userId}:${requirement.requirementId}:${$('template').value}:${file.name}:${hash}`;
-    const clientId = sessionStorage.getItem(key) || crypto.randomUUID(); sessionStorage.setItem(key, clientId);
+    const clientId = sessionStorage.getItem(key) || uploadUuid(); sessionStorage.setItem(key, clientId);
     const form = new FormData(); form.append('file', file); form.append('templateVersionId', $('template').value); form.append('clientUploadId', clientId);
     uploaded = await api.request(`/api/po/requirements/${requirement.requirementId}/uploads`, { method: 'POST', body: form });
     sessionStorage.removeItem(key); // A received success ends this logical upload attempt.

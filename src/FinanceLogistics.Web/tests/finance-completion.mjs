@@ -7,7 +7,7 @@ import {pathToFileURL} from 'node:url';
 import ts from 'typescript';
 const out=mkdtempSync(join(tmpdir(),'finance-completion-'));
 for(const name of ['sources','pilot-rules','pilot-api','upload-ux','finance-completion']){
- const code=ts.transpileModule(readFileSync(new URL(`../src/${name}.ts`,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replace(/from '(\.\/[^']+)'/g,"from '$1.mjs'").replace(/from "(\.\/[^"]+)"/g,'from "$1.mjs"');
+ const code=ts.transpileModule(readFileSync(new URL(`../src/${name}.ts`,import.meta.url),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext}}).outputText.replaceAll('../../FinanceLogistics.Api/wwwroot/js/upload-crypto.mjs',new URL('../../FinanceLogistics.Api/wwwroot/js/upload-crypto.mjs',import.meta.url).href).replace(/from '(\.\/[^']+)'/g,"from '$1.mjs'").replace(/from "(\.\/[^"]+)"/g,'from "$1.mjs"');
  writeFileSync(join(out,name+'.mjs'),code);
 }
 process.on('exit',()=>rmSync(out,{recursive:true,force:true}));

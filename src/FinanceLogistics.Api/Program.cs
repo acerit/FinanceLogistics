@@ -199,10 +199,15 @@ if (serverUat is not null)
         {
             var controller = action.ControllerName;
             var auth = controller is "Auth" or "AuthMethods";
-            var business = controller is "PoImports" or "PoPeriods" or "FinanceImports" or "NkImports" or "TradeImports" or "PoHandoff" or "ReactPilot" or "Me";
+            // HTTP 8089 is connectivity-only unless a time-bounded business exception is approved.
+            if (serverUat.InternalHttp && !serverUat.InternalHttpBusiness && (auth || !HttpMethods.IsGet(context.Request.Method) || context.User.Identity?.IsAuthenticated == true))
+            { context.Response.StatusCode = 403; return; }
+            var business = controller is "PoImports" or "PoPeriods" or "FinanceImports" or "NkImports" or "TradeImports" or "PoHandoff" or "PoExportHandoff" or "ReactPilot" or "Me";
             var read = HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method);
             var submissionWrite = (controller is "PoImports" or "FinanceImports" or "NkImports" or "TradeImports")
                 && action.ActionName is "Upload" or "Confirm" or "Retry";
+            submissionWrite = submissionWrite || (controller == "PoExportHandoff" && action.ActionName == "Release" &&
+                ExportHandoffRuntime.Allows(app.Environment, app.Configuration, context));
             if (!auth && (!business || (!read && (!submissionWrite || !HttpMethods.IsPost(context.Request.Method) ||
                 !serverUat.WritesEnabled || !app.Configuration.GetValue<bool>("ReactPilot:UploadsEnabled")))))
             { context.Response.StatusCode = 403; return; }

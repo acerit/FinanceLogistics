@@ -34,12 +34,16 @@ public sealed class ServerUatGuard
     private readonly DateTimeOffset? localSqlTlsUntil;
     private readonly bool standingLocalSql;
     public bool LocalSqlTls => standingLocalSql || localSqlTlsUntil.HasValue;
+    private readonly DateTimeOffset? internalHttpBusinessUntil;
     public bool InternalHttp { get; }
+    public bool InternalHttpBusiness => InternalHttp && internalHttpBusinessUntil.HasValue && IsCurrent;
     public int HttpPort { get; }
+    public int HttpsPort { get; }
     public bool DiagnosticTls => tlsExceptionUntil.HasValue;
     public bool IsCurrent => (!tlsExceptionUntil.HasValue || tlsExceptionUntil.Value > DateTimeOffset.UtcNow) &&
         (!dependencyExceptionUntil.HasValue || dependencyExceptionUntil.Value > DateTimeOffset.UtcNow) &&
-        (!localSqlTlsUntil.HasValue || localSqlTlsUntil.Value > DateTimeOffset.UtcNow);
+        (!localSqlTlsUntil.HasValue || localSqlTlsUntil.Value > DateTimeOffset.UtcNow) &&
+        (!internalHttpBusinessUntil.HasValue || internalHttpBusinessUntil.Value > DateTimeOffset.UtcNow);
     public static string ConfigurationFile(string role)
     {
         if (role is not ("API" or "Worker")) throw new InvalidOperationException("SERVER_UAT_CONFIG_ROLE_INVALID");
@@ -108,8 +112,8 @@ public sealed class ServerUatGuard
     public string HostName { get; }
     private readonly bool writesEnabled;
     public bool WritesEnabled => writesEnabled && IsCurrent;
-    private ServerUatGuard(string serverName, string hostName, bool writesEnabled, string expectedLogin, DateTimeOffset? tlsExceptionUntil, DateTimeOffset? dependencyExceptionUntil, DateTimeOffset? localSqlTlsUntil, bool standingLocalSql, bool internalHttp, int httpPort)
-    { this.serverName = serverName; HostName = hostName; this.writesEnabled = writesEnabled; this.expectedLogin = expectedLogin; this.tlsExceptionUntil = tlsExceptionUntil; this.dependencyExceptionUntil = dependencyExceptionUntil; this.localSqlTlsUntil = localSqlTlsUntil; this.standingLocalSql = standingLocalSql; InternalHttp = internalHttp; HttpPort = httpPort; }
+    private ServerUatGuard(string serverName, string hostName, bool writesEnabled, string expectedLogin, DateTimeOffset? tlsExceptionUntil, DateTimeOffset? dependencyExceptionUntil, DateTimeOffset? localSqlTlsUntil, bool standingLocalSql, bool internalHttp, int httpPort, int httpsPort, DateTimeOffset? internalHttpBusinessUntil)
+    { this.serverName = serverName; HostName = hostName; this.writesEnabled = writesEnabled; this.expectedLogin = expectedLogin; this.tlsExceptionUntil = tlsExceptionUntil; this.dependencyExceptionUntil = dependencyExceptionUntil; this.localSqlTlsUntil = localSqlTlsUntil; this.standingLocalSql = standingLocalSql; InternalHttp = internalHttp; HttpPort = httpPort; HttpsPort = httpsPort; this.internalHttpBusinessUntil = internalHttpBusinessUntil; }
 
     public static ServerUatGuard? Create(string environment, Func<string, string?> config, string connectionString, string storage)
     {
@@ -138,6 +142,14 @@ public sealed class ServerUatGuard
             throw new InvalidOperationException("SERVER_UAT_FEATURE_FLAGS_INCONSISTENT");
         var internalHttp = Flag(config, "ServerUat:InternalHttpEnabled");
         var httpPort = ValidateInternalHttpPort(internalHttp, host, config("ServerUat:InternalHttpPort"));
+        var httpsPort = ValidateHttpsPort(config("ServerUat:HttpsPort"));
+        var httpBusiness = Flag(config, "ServerUat:InternalHttpBusinessEnabled");
+        var httpBusinessUntil = ValidateInternalHttpBusiness(internalHttp, httpBusiness, writes, worker,
+            config("ServerUat:InternalHttpBusinessApprovalReference"), config("ServerUat:InternalHttpBusinessExpiresUtc"), DateTimeOffset.UtcNow);
+        var exportEnabled = Flag(config, "PoExportHandoff:Enabled");
+        var exportSubmission = Flag(config, "PoExportHandoff:SubmissionEnabled");
+        if ((exportEnabled && (!writes || (internalHttp && !httpBusiness))) || (exportSubmission && !exportEnabled))
+            throw new InvalidOperationException("SERVER_UAT_EXPORT_FEATURE_FLAGS_INCONSISTENT");
         var localSql = Flag(config, "ServerUat:LocalSqlTlsEnabled");
         var standingSql = Flag(config, "ServerUat:StandingLocalSqlEnabled");
         if (localSql && standingSql)
@@ -163,7 +175,7 @@ public sealed class ServerUatGuard
         if (!string.Equals(config("AllowedHosts"), host, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("SERVER_UAT_ALLOWED_HOST_REQUIRED");
         RequireDirectory(storage, StorageRoot);
-        return new(expectedServer!, host, writes, login, until, dependencyUntil, localUntil, standingSql, internalHttp, httpPort);
+        return new(expectedServer!, host, writes, login, until, dependencyUntil, localUntil, standingSql, internalHttp, httpPort, httpsPort, httpBusinessUntil);
     }
     public static void RequireDirectory(string path, string expected)
     {
@@ -174,11 +186,34 @@ public sealed class ServerUatGuard
             if (!dir.Exists || (dir.Attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("SERVER_UAT_PRIVATE_DIRECTORY_INVALID");
     }
-    public static bool AllowsEndpoint(bool internalHttp, int httpPort, bool https, string host, int? port, string expectedHost) =>
+    // Plaintext HTTP does not protect credentials or financial data. Explicit, time-bounded
+    // change-management approval is required for anything beyond the connectivity shell.
+    public static DateTimeOffset? ValidateInternalHttpBusiness(bool internalHttp, bool enabled, bool writes, bool worker,
+        string? approval, string? expires, DateTimeOffset now)
+    {
+        if (!enabled)
+        {
+            if (internalHttp && (writes || worker)) throw new InvalidOperationException("SERVER_UAT_HTTPS_REQUIRED_FOR_WRITES");
+            return null;
+        }
+        if (!internalHttp || !HasApprovalReference(approval) ||
+            !DateTimeOffset.TryParseExact(expires, "O", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var until) || until <= now || until > now.AddDays(7))
+            throw new InvalidOperationException("SERVER_UAT_HTTP_BUSINESS_APPROVAL_REQUIRED");
+        return until;
+    }
+    public static int ValidateHttpsPort(string? configured)
+    {
+        if (string.IsNullOrWhiteSpace(configured)) return 443;
+        if (!int.TryParse(configured, out var port) || port < 1 || port > 65535 || port == 80)
+            throw new InvalidOperationException("SERVER_UAT_HTTPS_PORT_INVALID");
+        return port;
+    }
+    public static bool AllowsEndpoint(bool internalHttp, int httpPort, bool https, string host, int? port, string expectedHost, int httpsPort = 443) =>
         string.Equals(host, expectedHost, StringComparison.OrdinalIgnoreCase) &&
-        (internalHttp ? !https && (port ?? 80) == httpPort : https && (port is null or 443));
+        (internalHttp ? !https && (port ?? 80) == httpPort : https && (port ?? 443) == httpsPort);
     public bool AllowsHost(bool https, string host, int? port) => IsCurrent &&
-        AllowsEndpoint(InternalHttp, HttpPort, https, host, port, HostName);
+        AllowsEndpoint(InternalHttp, HttpPort, https, host, port, HostName, HttpsPort);
     public async Task VerifyConnectionAsync(SqlConnection connection, CancellationToken ct)
     {
         if (!IsCurrent) throw new InvalidOperationException("SERVER_UAT_SECURITY_APPROVAL_EXPIRED");

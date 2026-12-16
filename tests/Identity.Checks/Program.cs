@@ -204,6 +204,9 @@ Console.WriteLine("RC02_LEGACY_RISK_POLICY_OFFLINE_PASS");
 const string internalHost = "VNSGNWAPP1.aap.intra.acer.com";
 Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(false,80,true,internalHost,null, expectedHost: internalHost), "HTTPS default allowed");
 Check(!FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(false,80,false,internalHost,80, expectedHost: internalHost), "HTTP rejected by default");
+Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(false,80,true,internalHost,8443,internalHost,8443), "Explicit alternate HTTPS port accepted");
+Check(!FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(false,80,true,internalHost,443,internalHost,8443), "Alternate HTTPS policy rejects 443");
+Check(!FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(false,80,false,internalHost,8443,internalHost,8443), "Alternate HTTPS port rejects plaintext");
 Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(true,80,false,internalHost,null, expectedHost: internalHost), "Exact HTTP host/port accepted by policy");
 Check(!FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(true,8088,false,internalHost,null, expectedHost: internalHost), "Wrong port rejected");
 Check(!FinanceLogistics.Infrastructure.Imports.ServerUatGuard.AllowsEndpoint(true,80,false,"other.example.com",80, expectedHost: internalHost), "Wrong host rejected");
@@ -213,6 +216,17 @@ var secureCookiePolicy = new SessionCookiePolicy(false);
 var internalCookiePolicy = new SessionCookiePolicy(true);
 Check(secureCookiePolicy.Name == "__Host-fl-session" && secureCookiePolicy.Secure && secureCookiePolicy.Path == "/", "Default HTTPS session unchanged");
 Check(internalCookiePolicy.Name != secureCookiePolicy.Name && !internalCookiePolicy.Secure && internalCookiePolicy.Path == "/api/auth", "Explicit HTTP session has separate name and restricted path");
+var httpNow = DateTimeOffset.UtcNow;
+var httpExpiry = httpNow.AddDays(1).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
+Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateInternalHttpBusiness(true,false,false,false,null,null,httpNow) is null, "HTTP shell remains locked");
+Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateInternalHttpBusiness(true,true,true,true,"OFFLINE-TEST-ONLY",httpExpiry,httpNow) is not null, "Explicit bounded HTTP exception permits UAT business candidate");
+foreach (var httpAttempt in new[] {(true,false,true,false,"OFFLINE-TEST-ONLY",httpExpiry), (true,true,true,true,"<pending>",httpExpiry), (true,true,true,true,"OFFLINE-TEST-ONLY",httpNow.AddSeconds(-1).ToString("O")), (false,true,true,true,"OFFLINE-TEST-ONLY",httpExpiry)})
+{
+    var refused = false;
+    try { FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateInternalHttpBusiness(httpAttempt.Item1,httpAttempt.Item2,httpAttempt.Item3,httpAttempt.Item4,httpAttempt.Item5,httpAttempt.Item6,httpNow); }
+    catch (InvalidOperationException) { refused = true; }
+    Check(refused,"Invalid HTTP business exception rejected");
+}
 Console.WriteLine("INTERNAL_HTTP_POLICY_OFFLINE_CHECKS_PASS");
 Check(FinanceLogistics.Infrastructure.Imports.ServerUatGuard.ValidateInternalHttpPort(false, null, null) == 80,
     "HTTPS remains default with no HTTP configuration");

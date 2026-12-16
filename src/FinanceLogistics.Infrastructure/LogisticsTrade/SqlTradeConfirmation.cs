@@ -29,7 +29,7 @@ public sealed partial class SqlTradeImportService
         if(definition.SourceCode is "XK_1000" or "XK_6000")
         {
             var profile=TradeSourcePolicy.ProfileFromFrozen(definition.SourceCode,batch.Text("ParsingOptionsJson"));
-            ControlledExportBinding.RequireProfile(profile,req.Text("PolicySnapshotJson"));
+            ControlledExportBinding.RequireProfile(c,profile,req.Text("PolicySnapshotJson"));
             exportReleaseId=ControlledExportBinding.FrozenId(batch.Text("ParsingOptionsJson"));
             if(exportReleaseId!=await ControlledExportBinding.CurrentAsync(c,tx,req.Int("PeriodId"),definition.SiteCode,ct))
                 throw ControlledExportBinding.Stale();

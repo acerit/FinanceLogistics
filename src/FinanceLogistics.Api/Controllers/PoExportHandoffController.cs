@@ -20,12 +20,9 @@ public sealed record ExportReleaseRequest(string? ExpectedBatchId,string? Reason
 public sealed class PoExportHandoffController(IIdentityStore identities,PoDatabase database,IConfiguration configuration,IWebHostEnvironment environment):ControllerBase
 {
     private SqlPoExportHandoff Service=>new(database);
-    private bool Enabled=>environment.IsDevelopment()&&configuration.GetValue<bool>("PoExportHandoff:Enabled")&&Request.IsHttps&&
-        string.Equals(Request.Host.Host,"localhost",StringComparison.OrdinalIgnoreCase)&&HttpContext.Connection.RemoteIpAddress is IPAddress ip&&IPAddress.IsLoopback(ip)&&
-        (Request.Host.Port is 7243 or 7245) && Request.Host.Port==HttpContext.Connection.LocalPort&&
-        !Request.Headers.ContainsKey("X-Forwarded-For")&&!Request.Headers.ContainsKey("X-Forwarded-Host")&&!Request.Headers.ContainsKey("X-Forwarded-Proto")&&!Request.Headers.ContainsKey("Forwarded");
+    private bool Enabled=>ExportHandoffRuntime.Allows(environment,configuration,HttpContext);
     private void Headers(){Response.Headers.CacheControl="private, no-store";Response.Headers["X-Content-Type-Options"]="nosniff";}
-    private void RequireEnabled(){if(!Enabled)throw new PoImportFault(409,"EXPORT_HANDOFF_DISABLED","Export handoff is enabled only for approved local DEV testing.");}
+    private void RequireEnabled(){if(!Enabled)throw new PoImportFault(409,"EXPORT_HANDOFF_DISABLED","Export handoff is not enabled for this environment.");}
     private async Task<long> RequireFinanceAsync(string operation,CancellationToken ct)
     {
         Headers();var user=CurrentUser.Get(HttpContext);

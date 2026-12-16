@@ -88,7 +88,7 @@ public sealed partial class SqlTradeImportService(PoDatabase database, LocalPoFi
             long? exportReleaseId=null;
             if(definition.SourceCode is "XK_1000" or "XK_6000")
             {
-                ControlledExportBinding.RequireProfile(selectedProfile, req.Text("PolicySnapshotJson"));
+                ControlledExportBinding.RequireProfile(c,selectedProfile, req.Text("PolicySnapshotJson"));
                 exportReleaseId=await ControlledExportBinding.CurrentAsync(c,tx,req.Int("PeriodId"),definition.SiteCode,ct);
             }
             var fingerprintJson=exportReleaseId.HasValue

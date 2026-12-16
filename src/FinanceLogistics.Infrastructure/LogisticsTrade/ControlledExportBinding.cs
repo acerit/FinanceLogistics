@@ -14,11 +14,11 @@ internal static class ControlledExportBinding
 {
     internal static PoImportFault Stale()=>new(409,"EXPORT_RELEASE_CHANGED","Download the current Finance release and upload again.");
     private static PoImportFault Mismatch()=>new(409,"EXPORT_FINANCE_ROWS_CHANGED","Finance rows do not match the released workbook. Fill only W:AB.");
-    internal static void RequireProfile(TradeSourceProfile p,string policy)
+    internal static void RequireProfile(SqlConnection c,TradeSourceProfile p,string policy)
     {
         using var doc=JsonDocument.Parse(policy);
         var root=doc.RootElement;
-        if(!p.IsControlledExport||!root.TryGetProperty("purpose",out var purpose)||purpose.GetString()!="PORTAL_TEST_ONLY_NOT_BUSINESS_SIGNOFF"||
+        if(!p.IsControlledExport||!root.TryGetProperty("purpose",out var purpose)||purpose.GetString()!=(c.Database==ServerUatGuard.DatabaseName?ServerUatGuard.PolicyPurpose:"PORTAL_TEST_ONLY_NOT_BUSINESS_SIGNOFF")||
            !root.TryGetProperty("requiredProfile",out var bound)||bound.GetString()!=p.Code)
             throw new PoImportFault(409,"EXPORT_PROFILE_REQUIRED","Use the current released Export workbook.");
     }
@@ -31,13 +31,13 @@ internal static class ControlledExportBinding
     internal static async Task<long> CurrentAsync(SqlConnection c,SqlTransaction? tx,int period,string site,CancellationToken ct)
     {
         if(site is not ("1000" or "6000"))throw Stale();
-        await using var cmd=c.Command("""
+        await using var cmd=c.Command($"""
             SELECT e.ReleaseId FROM ingest.SubmissionRequirement r
             JOIN cfg.ReportingPeriod p ON p.PeriodId=r.PeriodId AND p.Status='OPEN'
             JOIN cfg.SourceType s ON s.SourceCode=r.SourceCode AND s.IsActive=1
             JOIN ingest.ImportBatch b ON b.BatchId=r.ActiveBatchId AND b.RequirementId=r.RequirementId AND b.SourceCode='PO_EXPORT' AND b.Status='COMMITTED' AND b.ErrorCount=0
             JOIN ingest.PoExportSiteRelease e ON e.BatchId=b.BatchId AND e.RequirementId=r.RequirementId AND e.PeriodId=p.PeriodId AND e.SiteCode=@site AND e.[RowCount]>0
-            WHERE DB_NAME()=N'FinanceLogistics_Dev_M1_Portal_Test' AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1
+            WHERE {ServerUatGuard.DatabasePredicate(true)}
             AND r.PeriodId=@period AND r.SourceCode='PO_EXPORT' AND r.ScopeCode='FINANCE_SHARED';
             """,tx,("@period",period),("@site",site));
         return await cmd.ExecuteScalarAsync(ct) is long id?id:throw Stale();
@@ -62,10 +62,10 @@ internal static class ControlledExportBinding
     }
     private static async Task<string[]> ExpectedAsync(SqlConnection c,SqlTransaction? tx,TradeSourceProfile profile,int period,long release,CancellationToken ct)
     {
-        await using var cmd=c.Command("""
+        await using var cmd=c.Command($"""
             SELECT [RowCount],Workbook,WorkbookSha256 FROM ingest.PoExportSiteRelease
             WHERE ReleaseId=@release AND PeriodId=@period AND SiteCode=@site AND [RowCount]>0
-            AND DB_NAME()=N'FinanceLogistics_Dev_M1_Portal_Test' AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1;
+            AND {ServerUatGuard.DatabasePredicate(true)};
             """,tx,("@release",release),("@period",period),("@site",profile.SiteCode));
         var row=(await cmd.RowsAsync(ct)).SingleOrDefault()??throw Stale();
         var bytes=row.Bytes("Workbook");

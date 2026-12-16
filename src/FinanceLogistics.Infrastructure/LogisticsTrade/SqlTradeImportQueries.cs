@@ -148,7 +148,7 @@ public sealed partial class SqlTradeImportService
         {
             var req=await LockRequirementAsync(c,tx,initial.Long("RequirementId"),initial.Int("PeriodId"),ct);
             if(req.Text("PeriodStatus")!="OPEN")throw ControlledExportBinding.Stale();
-            ControlledExportBinding.RequireProfile(TradeSourcePolicy.ProfileFromFrozen(definition.SourceCode,initial.Text("ParsingOptionsJson")),req.Text("PolicySnapshotJson"));
+            ControlledExportBinding.RequireProfile(c,TradeSourcePolicy.ProfileFromFrozen(definition.SourceCode,initial.Text("ParsingOptionsJson")),req.Text("PolicySnapshotJson"));
             if(ControlledExportBinding.FrozenId(initial.Text("ParsingOptionsJson"))!=await ControlledExportBinding.CurrentAsync(c,tx,req.Int("PeriodId"),definition.SiteCode,ct))throw ControlledExportBinding.Stale();
         }
         await TradeSourceSql.RequireSourceAsync(c, tx, actorId, definition.SourceCode, ct);

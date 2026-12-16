@@ -1,3 +1,4 @@
+import {uploadSha256,uploadUuid} from '../../FinanceLogistics.Api/wwwroot/js/upload-crypto.mjs';
 import {apiBase,type Source} from './sources';
 import type {Batch,LiveSession,Template,Requirement} from './live';
 import {canUpload,validId,workbookError} from './pilot-rules';
@@ -29,9 +30,9 @@ export async function getBatch(session:LiveSession,source:Source,req:Requirement
 export async function uploadWorkbook(session:LiveSession,source:Source,req:Requirement,t:Template,file:File){
  if(!session.sources.some(s=>s.code===source.code&&s.scope===source.scope)||!canUpload(source,req,t,session.user.permissions,await uploadReady(session))||!await requirementReady(session,source,req,t))throw Error('Upload is not enabled for this source and environment.');
  const err=workbookError(file,source);if(err)throw Error(err);
- const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer()))).map(n=>n.toString(16).padStart(2,'0')).join('');
+ const hash=await uploadSha256(file);
  const key=`react-pilot:pending:${session.user.userId}:${source.code}:${req.requirementId}:${t.templateVersionId}:${file.name}:${hash}`;
- const clientId=sessionStorage.getItem(key)||crypto.randomUUID();sessionStorage.setItem(key,clientId);
+ const clientId=sessionStorage.getItem(key)||uploadUuid();sessionStorage.setItem(key,clientId);
  const form=new FormData();form.append('file',file);form.append('templateVersionId',t.templateVersionId);form.append('clientUploadId',clientId);
  const result=await session.client.request<{batchId:string;status:string;versionNo:number}>(`${apiBase(source)}/requirements/${req.requirementId}/uploads`,{method:'POST',body:form});
  if(!validId(result?.batchId))throw Error('Upload response could not be verified. Refresh history.');

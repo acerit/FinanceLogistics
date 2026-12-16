@@ -13,7 +13,7 @@ public static class FinanceSourceProfiles
     public const long MaxBytes = 10 * 1024 * 1024;
     // Keep the first (V1) profile as the legacy default for existing callers.
     // All ingestion jobs must choose their exact profile from the frozen batch metadata.
-    public static FinanceSourceProfile Get(string source) => All.FirstOrDefault(x => x.SourceCode == source)
+    public static FinanceSourceProfile Get(string source) => source == "PO_EXPORT" ? PoExport : All.FirstOrDefault(x => x.SourceCode == source)
         ?? throw new PoImportFault(404, "FINANCE_SOURCE_NOT_FOUND", "Nguồn Finance không được hỗ trợ ở màn hình này.");
     public static FinanceSourceProfile Get(string source, string profileCode) =>
         Registered.SingleOrDefault(x => x.SourceCode == source && x.Code == profileCode)
@@ -171,6 +171,10 @@ public static class FinanceSourceProfiles
         "RECEIPT_APPLICATION" => "FinLog_RA_Input", "EX_USD" => "FinLog_USD_Input", "EX_VND" => "FinLog_VND_Input",
         _ => throw new InvalidDataException("Unsupported manual input source.")
     };
+    // PO_EXPORT already has its canonical row-one layout; do not invent a manual sheet.
+    public static FinanceSourceProfile DownloadTemplate(FinanceSourceProfile p, bool legacySupplier = false) =>
+        p.Code == PoExportCode ? p : p.SourceCode == "SUPPLIER_PAYMENT_REGISTER"
+            ? SupplierPasteInput(p, legacySupplier) : ManualInput(p);
     public static FinanceSourceProfile ManualInput(FinanceSourceProfile p)
     {
         if(!FinanceWorkbookFormats.IsCurrent(p)) throw new InvalidDataException("Manual input requires a current profile.");
@@ -209,8 +213,7 @@ public static class FinanceSourceProfiles
         Fields=MonthlyRa.Fields.Select(f=>f.Property=="ReceiptDate" ? f with { Header="Receipt Date" } : f).ToArray()
     };
     public static bool IsMonthlyRa(string code) => code is MonthlyRaCode or CorrectedMonthlyRaCode;
-    // Prepared but not exposed by Get(source) / API until the activation milestone.
-    // Only explicit profile lookup is supported in this checkpoint.
+    // Runtime lookup is enabled; active catalog and source authorization still gate API access.
     public const string PoExportCode = "PO_EXPORT_XLSX_V1_MONTHLY";
     public static readonly FinanceSourceProfile PoExport = new("PO_EXPORT", PoExportCode, "EXPORT", 1, 1, 2, 22, "PoExportLine", "CreatedDate", [
         new("SequenceReference", "STT\nNo.", 1, FinanceFieldKind.Identifier, 500, false, 1),

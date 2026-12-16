@@ -5,6 +5,7 @@ using System.Xml.Linq;
 using FinanceLogistics.Application.Imports;
 using FinanceLogistics.Infrastructure.FinanceSources;
 
+if(args.Length>0 && args[0]=="--po-export-http") return await PoExportHttpChecks.RunAsync(args);
 var parser=new FinanceFileParser();var checks=0;
 // Arbitrary private SPR input: no hardcoded file hash or row count, no DB write.
 // Output is limited to technical counts/codes/coordinates. Do not print cell values.
@@ -403,7 +404,7 @@ if(raR1Index>=0)
  foreach(var issue in actual.Issues.Where(i=>i.Severity=="ERROR"&&i.Code!="WRONG_COVERAGE").Take(15))Console.WriteLine($"ERROR {issue.Code} row={issue.RecordNumber} column={issue.Column}");
  Check(actual.Rows.Count==22 && actual.DataRows==22 && typed==3 && coverage==19 && actual.Errors==19,"RA real multi-month workbook rejected for January, all 22 raw rows retained");
 }
-// M1.03.02A: new Finance export parser only. The runtime catalog remains inactive.
+// M1.03.02B: parser and runtime profile. Catalog activation is a separate DEV migration.
 {
  var p=FinanceSourceProfiles.PoExport;
  var month=new FinanceParsePolicy("SELECTED_MONTH",new(2026,2,1),new(2026,3,1),false);
@@ -417,7 +418,23 @@ if(raR1Index>=0)
  }
  Check(p.Fields.Length==22 && p.Width==22 && p.Sheet=="EXPORT" && p.CoverageProperty=="CreatedDate","PO_EXPORT exact 22-column profile");
  Check(FinanceSourceProfiles.Get("PO_EXPORT",FinanceSourceProfiles.PoExportCode)==p,"PO_EXPORT explicit parser profile registered");
- try{FinanceSourceProfiles.Get("PO_EXPORT");Check(false,"PO_EXPORT inactive runtime");}catch(PoImportFault e){Check(e.Status==404,"PO_EXPORT unavailable to default runtime factory until activation");}
+ Check(FinanceSourceProfiles.Get("PO_EXPORT")==p,"PO_EXPORT default runtime profile registered");
+ Check(FinanceSourceProfiles.DownloadTemplate(p)==p,"PO_EXPORT download uses exact original EXPORT layout");
+ // Test the public contract rather than accessing the internal format implementation.
+ try{FinanceSourceProfiles.ManualInput(p);Check(false,"PO_EXPORT must reject manual input");}
+ catch(InvalidDataException){Check(true,"PO_EXPORT rejects manual input profile");}
+ foreach(var extension in new[]{".csv",".xls",".xlsm"})
+     Check(Parse(p,ExportRows(),month,extension:extension).Errors>0,"PO_EXPORT rejects "+extension);
+ var exportBinding="""{"requiredProfile":"PO_EXPORT_XLSX_V1_MONTHLY"}""";
+ FinanceSourcePolicy.RequireMonthlyProfile(exportBinding,p,month);
+ Check(true,"PO_EXPORT exact bound month policy accepted");
+ foreach(var rejected in new[]{month with {PeriodMode="YEAR_TO_PERIOD"},month with {AllowCachedAmountFormulas=true},month with {EndExclusive=new DateOnly(2026,2,20)}})
+ {
+     try{FinanceSourcePolicy.RequireMonthlyProfile(exportBinding,p,rejected);Check(false,"PO_EXPORT invalid policy");}
+     catch(PoImportFault e){Check(e.Code=="MONTHLY_PROFILE_REQUIRED","PO_EXPORT invalid binding policy rejected");}
+ }
+ try{FinanceSourcePolicy.RequireMonthlyProfile("{}",p,month);Check(false,"PO_EXPORT missing binding");}
+ catch(PoImportFault e){Check(e.Code=="MONTHLY_PROFILE_REQUIRED","PO_EXPORT missing profile binding rejected");}
  var exportParsed=Parse(p,ExportRows(),month);
  Check(exportParsed.Errors==0 && exportParsed.DataRows==2 && exportParsed.Rows.All(r=>r.Line is not null),"PO_EXPORT typed rows: both sites, CreatedDate not IssuedDate");
  Check(FinanceSourceProfiles.ResolvePoExportSite((string?)exportParsed.Rows[0].Line!["OrderReference"])=="1000" && FinanceSourceProfiles.ResolvePoExportSite((string?)exportParsed.Rows[1].Line!["OrderReference"])=="6000","PO_EXPORT fourth character routes sites");

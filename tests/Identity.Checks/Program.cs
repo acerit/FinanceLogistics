@@ -34,17 +34,23 @@ var admin = AccessRules.Profile(user, ["1000", "6000"])!;
 Check(admin.Roles.SequenceEqual(["SYSTEM_ADMIN"]) && admin.Permissions.Length == 9 && admin.Sites.Length == 2, "Admin-only receives all nine permissions and both sites");
 foreach (var operation in new[] { "read", "upload", "confirm" })
     Check(new[] { po, source1000, source6000 }.All(s => AccessRules.CanAccessSource(admin, s, operation)), "Admin all source families: " + operation);
-var catalog = new[] { "PO_UPDATED", "AP_REPORT", "RECEIPT_APPLICATION", "SUPPLIER_PAYMENT_REGISTER", "EX_VND", "EX_USD" }
+var catalog = new[] { "PO_UPDATED", "PO_EXPORT", "AP_REPORT", "RECEIPT_APPLICATION", "SUPPLIER_PAYMENT_REGISTER", "EX_VND", "EX_USD" }
     .Select(code => po with { SourceCode = code })
     .Concat(new[] { "NK_1000", "XK_1000", "OTHER_IMPORT_1000", "OTHER_EXPORT_1000", "PIN_TEST_1000" }.Select(code => source1000 with { SourceCode = code }))
     .Concat(new[] { "NK_6000", "XK_6000", "OTHER_IMPORT_6000", "OTHER_EXPORT_6000" }.Select(code => source6000 with { SourceCode = code })).ToArray();
 var financeOnly = AccessRules.Profile(new AppUser { IsActive = true, Roles = [new() { RoleCode = "FINANCE" }] }, ["1000", "6000"])!;
 var logistics6000 = logistics1000 with { Sites = ["6000"] };
 foreach (var operation in new[] { "read", "upload", "confirm" })
-    Check(catalog.Count(s => AccessRules.CanAccessSource(admin, s, operation)) == 15 &&
-        catalog.Count(s => AccessRules.CanAccessSource(financeOnly, s, operation)) == 15 &&
+    Check(catalog.Count(s => AccessRules.CanAccessSource(admin, s, operation)) == 16 &&
+        catalog.Count(s => AccessRules.CanAccessSource(financeOnly, s, operation)) == 16 &&
         catalog.Count(s => AccessRules.CanAccessSource(logistics1000, s, operation)) == 5 &&
-        catalog.Count(s => AccessRules.CanAccessSource(logistics6000, s, operation)) == 4, "15/15/5/4 authorization matrix " + operation);
+        catalog.Count(s => AccessRules.CanAccessSource(logistics6000, s, operation)) == 4, "16/16/5/4 authorization matrix " + operation);
+foreach (var operation in new[] { "read", "upload", "confirm" })
+{
+    var export = po with { SourceCode = "PO_EXPORT" };
+    Check(!AccessRules.CanAccessSource(logistics1000, export, operation) && !AccessRules.CanAccessSource(logistics6000, export, operation), "Both Logistics sites denied PO_EXPORT: " + operation);
+    Check(!AccessRules.CanAccessSource(admin, export with { IsActive = false }, operation), "Inactive PO_EXPORT denied even to admin: " + operation);
+}
 Check(!financeOnly.Permissions.Contains("access.manage"), "Finance cannot manage accounts");
 Check(!AccessRules.CanAccessSource(admin, source1000 with { SourceCode = "LOGISTICS_1000" }), "Legacy source blocked even if catalog active");
 Check(!AccessRules.CanAccessSource(admin, source1000 with { IsActive = false }), "Admin cannot access inactive source");

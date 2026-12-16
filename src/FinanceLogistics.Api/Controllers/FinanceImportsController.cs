@@ -38,8 +38,7 @@ public sealed class FinanceImportsController(IFinanceImportFactory factory,IIden
         var profile=FinanceLogistics.Infrastructure.FinanceSources.FinanceSourceProfiles.Get(SourceCode,t.Profile);
         if(layout is not (null or "compact" or "legacy") || layout is not null && SourceCode!="SUPPLIER_PAYMENT_REGISTER")
             throw new PoImportFault(400,"TEMPLATE_LAYOUT_INVALID","Choose a supported template layout.");
-        var p=SourceCode=="SUPPLIER_PAYMENT_REGISTER"?FinanceLogistics.Infrastructure.FinanceSources.FinanceSourceProfiles.SupplierPasteInput(profile,layout=="legacy"):
-            FinanceLogistics.Infrastructure.FinanceSources.FinanceSourceProfiles.ManualInput(profile);
+        var p=FinanceLogistics.Infrastructure.FinanceSources.FinanceSourceProfiles.DownloadTemplate(profile,layout=="legacy");
         var headers=Enumerable.Range(1,p.Width).Select(c=>(c,p.Fields.SingleOrDefault(f=>f.Column==c)?.Header??""));
         return File(FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build(p.Sheet,headers),"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",SourceCode+".xlsx");
     }
@@ -119,7 +118,7 @@ public sealed class FinanceImportsController(IFinanceImportFactory factory,IIden
         var source = (await identityStore.SourcesAsync(ct)).SingleOrDefault(x =>
             x.SourceCode == SourceCode && x.ScopeCode == "FINANCE_SHARED");
         var user = CurrentUser.Get(HttpContext);
-        if (source is null || !AccessRules.CanAccessSource(user, source, operation))
+        if (source is null || source.OwnerRole != AccessRules.Finance || !AccessRules.CanAccessSource(user, source, operation))
             throw new IdentityFault(403, "SOURCE_FORBIDDEN", "Bạn không có quyền thực hiện thao tác với nguồn Finance này.");
         return long.Parse(user.UserId, CultureInfo.InvariantCulture);
     }

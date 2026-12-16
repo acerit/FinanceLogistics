@@ -66,6 +66,8 @@ public sealed partial class SqlFinanceImportService(PoDatabase database, LocalPo
         if (string.IsNullOrWhiteSpace(originalName) || originalName.Length > 260 || originalName.Any(char.IsControl))
             throw new PoImportFault(400, "INVALID_FILE_NAME", "Tên file không hợp lệ hoặc dài hơn 260 ký tự.");
         var extension = Path.GetExtension(originalName).ToLowerInvariant();
+        if (definition.SourceCode == "PO_EXPORT" && extension != ".xlsx")
+            throw new PoImportFault(400, "FILE_TYPE_UNSUPPORTED", "PO_EXPORT requires XLSX.");
         var media=FinanceWorkbookFormats.MediaType(extension);
         await using var c = await database.OpenAsync(ct);
         await FinanceSourceSql.RequireFinanceAsync(c, null, command.ActorId, definition.SourceCode, ct);

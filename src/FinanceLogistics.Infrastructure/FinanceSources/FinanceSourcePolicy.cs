@@ -40,7 +40,8 @@ public static class FinanceSourcePolicy
         var bound=r.TryGetProperty("requiredProfile",out var v);
         if (((FinanceSourceProfiles.IsMonthlyRa(profile.Code) || profile.Code==FinanceSourceProfiles.PoExportCode) && !bound)
             || (bound && (v.ValueKind!=JsonValueKind.String || v.GetString()!=profile.Code || policy.PeriodMode!="SELECTED_MONTH"))
-            || ((profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode || profile.Code==FinanceSourceProfiles.PoExportCode) && !IsExactMonth(policy)))
+            || ((profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode || profile.Code==FinanceSourceProfiles.PoExportCode) && !IsExactMonth(policy))
+            || (profile.Code==FinanceSourceProfiles.PoExportCode && policy.AllowCachedAmountFormulas))
             throw new PoImportFault(409,"MONTHLY_PROFILE_REQUIRED","Select the template assigned to this monthly requirement.");
     }
     public static FinanceParsePolicy Frozen(string options,FinanceSourceProfile profile)
@@ -55,6 +56,8 @@ public static class FinanceSourcePolicy
             r.GetProperty("allowCachedAmountFormulas").GetBoolean(),r.GetProperty("maxRows").GetInt32());
         if((profile.Code==FinanceSourceProfiles.CorrectedMonthlyRaCode || profile.Code==FinanceSourceProfiles.PoExportCode) && !IsExactMonth(policy))
             throw new InvalidOperationException("Frozen profile requires an exact calendar month.");
+        if(profile.Code==FinanceSourceProfiles.PoExportCode && policy.AllowCachedAmountFormulas)
+            throw new InvalidOperationException("PO_EXPORT does not permit cached formulas.");
         return policy;
     }
 }

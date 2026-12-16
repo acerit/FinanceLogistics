@@ -85,10 +85,16 @@ public sealed partial class SqlTradeImportService(PoDatabase database, LocalPoFi
                 throw new PoImportFault(409, "TEMPLATE_UNSUPPORTED", "Mẫu chưa được bộ đọc Logistics hiện tại hỗ trợ.");
             var selectedProfile = TradeSourcePolicy.TemplateProfile(definition.SourceCode, template.Text("DefinitionJson"));
             var profile = selectedProfile.Code;
-            var fingerprint = SHA256.HashData(Encoding.UTF8.GetBytes(PoProfile.Serialize(new {
-                hash = Convert.ToHexString(stored.Sha256), command.TemplateVersionId, command.ActorId,
-                originalName, profile
-            })));
+            long? exportReleaseId=null;
+            if(definition.SourceCode is "XK_1000" or "XK_6000")
+            {
+                ControlledExportBinding.RequireProfile(selectedProfile, req.Text("PolicySnapshotJson"));
+                exportReleaseId=await ControlledExportBinding.CurrentAsync(c,tx,req.Int("PeriodId"),definition.SiteCode,ct);
+            }
+            var fingerprintJson=exportReleaseId.HasValue
+                ? PoProfile.Serialize(new {hash=Convert.ToHexString(stored.Sha256),command.TemplateVersionId,command.ActorId,originalName,profile,exportReleaseId})
+                : PoProfile.Serialize(new {hash=Convert.ToHexString(stored.Sha256),command.TemplateVersionId,command.ActorId,originalName,profile});
+            var fingerprint=SHA256.HashData(Encoding.UTF8.GetBytes(fingerprintJson));
             await using (var previous = c.Command("""
                 SELECT BatchId,VersionNo,Status,UploadFingerprint FROM ingest.ImportBatch
                 WHERE RequirementId=@id AND ClientUploadId=@client;
@@ -116,7 +122,7 @@ public sealed partial class SqlTradeImportService(PoDatabase database, LocalPoFi
                 startDate=policy.Start.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 endDateExclusive=policy.EndExclusive.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture),
                 allowCachedAmountFormulas=policy.AllowCachedAmountFormulas,
-                formulaPolicy=selectedProfile.FormulaPolicy, cacheFreshnessVerified=false,
+                formulaPolicy=selectedProfile.FormulaPolicy, cacheFreshnessVerified=false, exportReleaseId,
                 templateDefinition=JsonSerializer.Deserialize<JsonElement>(template.Text("DefinitionJson")) });
             await using var insert = c.Command("""
                 INSERT ingest.StoredFile(StorageKey,OriginalName,MediaType,SizeBytes,Sha256,Purpose,CreatedByUserId)
@@ -138,7 +144,7 @@ public sealed partial class SqlTradeImportService(PoDatabase database, LocalPoFi
             var id = added.Long("BatchId");
             await PoSql.AuditAsync(c, tx, command.ActorId, "TRADE_UPLOADED", id, command.CorrelationId, null,
                 new { requirementId = PoProfile.Id(command.RequirementId), versionNo = added.Int("VersionNo"),
-                    fileHash = Convert.ToHexString(stored.Sha256), late = req["DueAtUtc"] is DateTime due && DateTime.UtcNow > due }, ct);
+                    fileHash = Convert.ToHexString(stored.Sha256), exportReleaseId, late = req["DueAtUtc"] is DateTime due && DateTime.UtcNow > due }, ct);
             commitAttempted = true;
             await tx.CommitAsync(ct);
             return new(PoProfile.Id(id), added.Int("VersionNo"), "RECEIVED", false);

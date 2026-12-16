@@ -16,7 +16,7 @@ using Microsoft.Data.SqlClient;
 // Explicit opt-in DEV integration test. Real API + running Worker + LocalDB, not a mocked check.
 // Writes only PO_EXPORT test batches through authenticated HTTP; retains their history.
 // Never read credentials from command-line arguments or print cell values, passwords or tokens.
-internal static class PoExportHttpChecks
+internal static partial class PoExportHttpChecks
 {
     private const string Route = "/api/finance/PO_EXPORT";
     private const string Connection = @"Server=(localdb)\MSSQLLocalDB;Database=FinanceLogistics_Dev_M1_Portal_Test;Integrated Security=True;Encrypt=False;Connect Timeout=10;";

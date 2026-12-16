@@ -16,7 +16,7 @@ namespace FinanceLogistics.Api.Controllers;
 [Authorize]
 [TypeFilter(typeof(PoImportExceptionFilter))]
 [Route("api/logistics/trade/{sourceCode}")]
-public sealed class TradeImportsController(ITradeImportFactory factory,IIdentityStore identityStore):ControllerBase
+public sealed class TradeImportsController(ITradeImportFactory factory,IIdentityStore identityStore,IConfiguration? configuration=null,IWebHostEnvironment? environment=null):ControllerBase
 {
     private string SourceCode=>Convert.ToString(RouteData.Values["sourceCode"],CultureInfo.InvariantCulture)??"";
     private string ScopeCode=>TradeSourceProfiles.Get(SourceCode).ScopeCode;
@@ -31,6 +31,13 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
         return Ok(sources.Select(x=>new {x.SourceCode,x.ScopeCode,x.Sites}));
     }
     private ITradeSourceImportService Imports=>factory.For(SourceCode);
+    private bool IsControlledExport=>SourceCode is "XK_1000" or "XK_6000";
+    private void RequireSubmissionAvailable()
+    {
+        // Fail closed until the 28-column parser AND release binding are implemented.
+        if(IsControlledExport && !ExportSubmissionEnabled())throw new PoImportFault(409,"EXPORT_SUBMISSION_LOCKED","Use the released Finance Export workbook. Controlled Export submission is not enabled yet.");
+    }
+    private bool ExportSubmissionEnabled()=>environment?.IsDevelopment()==true&&configuration?.GetValue<bool>("PoExportHandoff:Enabled")==true&&configuration?.GetValue<bool>("PoExportHandoff:SubmissionEnabled")==true&&Request.IsHttps&&Request.Host.Host.Equals("localhost",StringComparison.OrdinalIgnoreCase)&&(Request.Host.Port is 7243 or 7245)&&Request.Host.Port==HttpContext.Connection.LocalPort&&HttpContext.Connection.RemoteIpAddress is { } ip&&System.Net.IPAddress.IsLoopback(ip)&&!Request.Headers.ContainsKey("Forwarded")&&!Request.Headers.ContainsKey("X-Forwarded-For")&&!Request.Headers.ContainsKey("X-Forwarded-Host")&&!Request.Headers.ContainsKey("X-Forwarded-Proto");
     [HttpGet("periods")]
     public async Task<IActionResult> Periods(CancellationToken ct)
     {await RequireAsync("read",ct);return Ok(await Imports.PeriodsAsync(ct));}
@@ -48,6 +55,7 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
     public async Task<IActionResult> BlankTemplate(long templateVersionId,CancellationToken ct)
     {
         await RequireAsync("read",ct);
+        if(IsControlledExport)throw new PoImportFault(409,"EXPORT_RELEASED_WORKBOOK_REQUIRED","Download the Finance release for the selected period instead of a blank template.");
         var id=templateVersionId.ToString(CultureInfo.InvariantCulture);
         var template=(await Imports.TemplatesAsync(ct)).SingleOrDefault(t=>t.TemplateVersionId==id);
         if(template is null)
@@ -71,6 +79,7 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
     public async Task<IActionResult> Upload(long requirementId, [FromForm] PoUploadForm form, CancellationToken ct)
     {
         var actor = await RequireAsync("upload", ct);
+        RequireSubmissionAvailable();
         if (form.File is null) throw new PoImportFault(400, "FILE_REQUIRED", "Chưa chọn file.");
         // New uploads must use a newly-approved single-header-row V4 template.
         // Older V1-V3 profiles stay compiled for history, original download, and
@@ -79,6 +88,7 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
         var chosen=(await Imports.TemplatesAsync(ct)).SingleOrDefault(t=>t.TemplateVersionId==chosenId);
         if(chosen is null)throw new PoImportFault(404,"TEMPLATE_NOT_FOUND","Mẫu không được duyệt cho nguồn/site này.");
         var selected=TradeSourceProfiles.Get(SourceCode,chosen.Profile);
+        if(IsControlledExport&&!selected.IsControlledExport)throw new PoImportFault(409,"EXPORT_PROFILE_REQUIRED","Download the current Finance release.");
         if(selected.HeaderRow!=1 || (selected.SchemaVersion is not (4 or 5) && !selected.IsR1Monthly && !selected.IsR1Pin))
             throw new PoImportFault(409,"HEADER_ROW_ONE_REQUIRED","File nộp mới phải dùng template được hỗ trợ: header hàng 1, dữ liệu từ hàng 2.");
         await using var stream = form.File.OpenReadStream();
@@ -126,6 +136,7 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
     public async Task<IActionResult> Confirm(long batchId, [FromBody] PoConfirmBody body, CancellationToken ct)
     {
         var actor = await RequireAsync("confirm", ct);
+        RequireSubmissionAvailable();
         byte[] expected;
         try { expected = Convert.FromBase64String(body.ExpectedRequirementRowVersion ?? ""); }
         catch (FormatException) { throw new PoImportFault(400, "ROWVERSION_REQUIRED", "Mã phiên bản preview không hợp lệ."); }
@@ -138,6 +149,7 @@ public sealed class TradeImportsController(ITradeImportFactory factory,IIdentity
     public async Task<IActionResult> Retry(long batchId, CancellationToken ct)
     {
         var actor = await RequireAsync("upload", ct);
+        RequireSubmissionAvailable();
         await Imports.RetryValidationAsync(batchId, actor, Correlation(), ct);
         return Accepted($"/api/logistics/trade/{SourceCode}/batches/{batchId}", new { batchId = batchId.ToString(CultureInfo.InvariantCulture), status = "QUEUED" });
     }

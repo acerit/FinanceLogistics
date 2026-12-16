@@ -86,6 +86,8 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
             var user = CurrentUser.Get(HttpContext);
             var source = (await identityStore.SourcesAsync(ct)).SingleOrDefault(x => x.SourceCode == sourceCode && x.ScopeCode == scopeCode);
             if (source is null || !AccessRules.CanAccessSource(user, source, "upload")) return Deny("SOURCE_FORBIDDEN");
+            var xk=sourceCode is "XK_1000" or "XK_6000";
+            if(xk && (!environment.IsDevelopment()||!configuration.GetValue<bool>("PoExportHandoff:Enabled")||!configuration.GetValue<bool>("PoExportHandoff:SubmissionEnabled"))) return Deny("EXPORT_SUBMISSION_LOCKED");
             var nk=sourceCode is "NK_1000" or "NK_6000";
             if(nk && (!configuration.GetValue<bool>("PoHandoff:DownloadEnabled") || !configuration.GetValue<bool>("NkHandoff:WritesEnabled"))) return Deny("NK_HANDOFF_LOCKED");
             await using var connection = await database.OpenAsync(ct);
@@ -115,7 +117,7 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
                 return Deny("PERIOD_RANGE_INVALID");
             if (row.IsDBNull(5)) return Deny("TEMPLATE_NOT_FOUND");
             if (row.GetString(6) != "APPROVED") return Deny("TEMPLATE_NOT_APPROVED");
-            if (row.GetInt32(7) != 990001) return Deny("TEMPLATE_NOT_PILOT_VERSION");
+            if (row.GetInt32(7) != (xk?990002:990001)) return Deny("TEMPLATE_NOT_PILOT_VERSION");
             if (row.IsDBNull(4) || row.IsDBNull(8)) return Deny("POLICY_OR_TEMPLATE_MISSING");
             using var policy = JsonDocument.Parse(row.GetString(4));
             using var definition = JsonDocument.Parse(row.GetString(8));
@@ -129,6 +131,22 @@ public sealed class ReactPilotController(PoDatabase database, IWebHostEnvironmen
             var modeKey = sourceCode == "PO_UPDATED" ? "financePoPeriodMode" : scopeCode == "FINANCE_SHARED" ? "financePeriodMode" : "logisticsPeriodMode";
             if (Text(p, modeKey) != (sourceCode == "PIN_TEST_1000" ? "AS_OF_SNAPSHOT" : "SELECTED_MONTH")) return Deny("PERIOD_POLICY_INVALID");
             if(nk && (row.IsDBNull(9) || row.GetInt32(9)<=0)) return Deny("NK_HANDOFF_NOT_RELEASED");
+            if(xk)
+            {
+                if(profile!=sourceCode+"_HEADER1_V7_CONTROLLED")return Deny("EXPORT_PROFILE_REQUIRED");
+                // Separate connection: original reader remains open for the response fields.
+                await using var exportConnection=await database.OpenAsync(ct);
+                await using var release=exportConnection.CreateCommand();
+                release.CommandText="""
+                  SELECT COUNT(*) FROM ingest.SubmissionRequirement x
+                  JOIN ingest.SubmissionRequirement f ON f.PeriodId=x.PeriodId AND f.SourceCode='PO_EXPORT' AND f.ScopeCode='FINANCE_SHARED'
+                  JOIN ingest.PoExportSiteRelease e ON e.RequirementId=f.RequirementId AND e.BatchId=f.ActiveBatchId AND e.PeriodId=x.PeriodId AND e.SiteCode=@site AND e.[RowCount]>0
+                  JOIN ingest.ImportBatch b ON b.BatchId=f.ActiveBatchId AND b.Status='COMMITTED' AND b.ErrorCount=0
+                  WHERE x.RequirementId=@id;
+                  """;
+                release.Parameters.AddWithValue("@id",requirementId);release.Parameters.AddWithValue("@site",sourceCode[3..]);
+                if(Convert.ToInt32(await release.ExecuteScalarAsync(ct))!=1)return Deny("EXPORT_NOT_RELEASED");
+            }
             return Ok(new { contract = "UPLOAD_V2", uploadEnabled = true, reason = "READY",
                 requirementId = requirementId.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 templateVersionId = templateVersionId.ToString(System.Globalization.CultureInfo.InvariantCulture),

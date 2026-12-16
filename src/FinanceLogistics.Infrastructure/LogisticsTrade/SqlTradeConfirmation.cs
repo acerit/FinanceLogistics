@@ -25,6 +25,16 @@ public sealed partial class SqlTradeImportService
             WHERE b.BatchId=@id AND b.RequirementId=@requirement;
             """, tx, ("@id", command.BatchId), ("@requirement", initial.Long("RequirementId")));
         var batch = (await read.RowsAsync(ct)).Single();
+        long? exportReleaseId=null;
+        if(definition.SourceCode is "XK_1000" or "XK_6000")
+        {
+            var profile=TradeSourcePolicy.ProfileFromFrozen(definition.SourceCode,batch.Text("ParsingOptionsJson"));
+            ControlledExportBinding.RequireProfile(profile,req.Text("PolicySnapshotJson"));
+            exportReleaseId=ControlledExportBinding.FrozenId(batch.Text("ParsingOptionsJson"));
+            if(exportReleaseId!=await ControlledExportBinding.CurrentAsync(c,tx,req.Int("PeriodId"),definition.SiteCode,ct))
+                throw ControlledExportBinding.Stale();
+            await ControlledExportBinding.VerifyPersistedAsync(c,tx,profile,req.Int("PeriodId"),exportReleaseId.Value,command.BatchId,ct);
+        }
         var current = req["ActiveBatchId"] is long active && active == command.BatchId;
         var evaluation = ConfirmPolicy.Evaluate(new ConfirmFacts(
             Enum.Parse<PeriodStatus>(req.Text("PeriodStatus"), ignoreCase: true),
@@ -52,7 +62,7 @@ public sealed partial class SqlTradeImportService
         await update.ExecuteNonQueryAsync(ct);
         await PoSql.AuditAsync(c, tx, command.CurrentActorId, "TRADE_CONFIRMED", command.BatchId, command.CorrelationId,
             new { activeBatchId = req.Maybe("ActiveBatchId") },
-            new { activeBatchId = PoProfile.Id(command.BatchId), command.AcceptWarnings, warningCount = batch.Int("WarningCount") }, ct);
+            new { activeBatchId = PoProfile.Id(command.BatchId), command.AcceptWarnings, warningCount = batch.Int("WarningCount"), exportReleaseId }, ct);
         await tx.CommitAsync(ct);
         return new(command.BatchId, req.Long("RequirementId"), false);
     }

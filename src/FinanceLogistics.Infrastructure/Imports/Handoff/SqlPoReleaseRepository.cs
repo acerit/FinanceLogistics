@@ -15,7 +15,7 @@ public static class SqlPoReleaseRepository
     private static PoImportFault Block(string code) => new(409, code, "PO release storage blocked: " + code);
 
     public static async Task<PoReleaseStorageSnapshot> ReadCurrentAsync(SqlConnection c, SqlTransaction tx,
-        int periodId, long requirementId, CancellationToken ct = default)
+        int periodId, long requirementId, CancellationToken ct = default, bool allowLegacyBootstrap=false)
     {
         ct.ThrowIfCancellationRequested();
         if (c.State != ConnectionState.Open || tx.Connection != c || tx.IsolationLevel != IsolationLevel.Serializable)
@@ -50,8 +50,24 @@ public static class SqlPoReleaseRepository
         var review = (await reviews.RowsAsync(ct)).Single();
         if (stored.Count == 0 && review.Long("ReviewCount") == 0)
         {
-            if (active is not null) throw Block("PO_RELEASE_BOOTSTRAP_REQUIRED");
-            return new(periodId, requirementId, start, null, Array.Empty<PoStoredSiteRelease>());
+            if (active is not null)
+            {
+                // Only the writer may request this path. The migration authorizes the exact
+                // historical pointer for two DEV months. Downloads still fail closed.
+                if(!allowLegacyBootstrap)throw Block("PO_RELEASE_BOOTSTRAP_REQUIRED");
+                await using var permitted=c.Command("""
+                    SELECT COUNT(*) FROM ingest.SubmissionRequirement q
+                    JOIN cfg.ReportingPeriod p ON p.PeriodId=q.PeriodId
+                    JOIN ingest.ImportBatch b ON b.BatchId=q.ActiveBatchId AND b.RequirementId=q.RequirementId AND b.SourceCode='PO_UPDATED'
+                    WHERE DB_NAME()=N'FinanceLogistics_Dev_M1_Portal_Test' AND ISNULL(CONVERT(int,SERVERPROPERTY('IsLocalDB')),0)=1
+                    AND q.RequirementId=@req AND q.PeriodId=@period AND q.ActiveBatchId=@active
+                    AND p.PeriodCode IN('2026-07','2026-10') AND b.Status='COMMITTED' AND b.Kind='DATA'
+                    AND JSON_VALUE(q.PolicySnapshotJson,'$.purpose')='PORTAL_TEST_ONLY_NOT_BUSINESS_SIGNOFF'
+                    AND TRY_CONVERT(bigint,JSON_VALUE(q.PolicySnapshotJson,'$.legacyBootstrapActiveBatchId'))=@active;
+                    """,tx,("@req",requirementId),("@period",periodId),("@active",active.Value));
+                if(Convert.ToInt32(await permitted.ExecuteScalarAsync(ct))!=1)throw Block("PO_RELEASE_BOOTSTRAP_REQUIRED");
+            }
+            return new(periodId, requirementId, start, active, Array.Empty<PoStoredSiteRelease>());
         }
         if (active is null || review.Long("ActiveReviews") != 1 || review.Long("LastReviewId") != review.Long("ActiveReviewId") || stored.Count != 2 ||
             stored[0].Text("SiteCode") != "1000" || stored[1].Text("SiteCode") != "6000" ||

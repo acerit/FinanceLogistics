@@ -1,4 +1,5 @@
 using FinanceLogistics.Application.Imports;
+using FinanceLogistics.Infrastructure.FinanceSources;
 namespace FinanceLogistics.Infrastructure.LogisticsTrade;
 public enum TradeFieldKind { Text, Identifier, Currency, Number, Date, Boolean, Verbatim }
 public sealed record TradeField(string Property,string Header,int Column,TradeFieldKind Kind,int MaxLength,bool Required,bool OptionalHeader=false);
@@ -7,13 +8,14 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
  public int HeaderRow {get; init;}=1;
  public bool IsR1Export => SchemaVersion==6 && SourceCode.StartsWith("XK_",StringComparison.Ordinal);
  public bool IsR1Other => SchemaVersion==6 && SourceCode.StartsWith("OTHER_",StringComparison.Ordinal);
- public bool IsR1Monthly => IsR1Export || IsR1Other;
+ public bool IsControlledExport => SchemaVersion==7 && SourceCode.StartsWith("XK_",StringComparison.Ordinal);
+ public bool IsR1Monthly => IsR1Export || IsR1Other || IsControlledExport;
  public bool IsR1Pin => SchemaVersion==6 && SourceCode=="PIN_TEST_1000" && IsVerbatim;
  public bool RequiresMonthlyPolicy => SchemaVersion==5 || IsR1Monthly;
  public bool RequiresProfileBinding => RequiresMonthlyPolicy || IsR1Pin;
- public bool UsesCachedValues=>true;
+ public bool UsesCachedValues=>!IsControlledExport;
  public bool RaPaymentOutputOnly=>SchemaVersion==2&&SourceCode.StartsWith("XK_",StringComparison.Ordinal);
- public string FormulaPolicy=>IsVerbatim?"PRESERVE_SOURCE":"CACHED_VALUE_ONLY";
+ public string FormulaPolicy=>IsControlledExport?"LITERAL_ONLY":IsVerbatim?"PRESERVE_SOURCE":"CACHED_VALUE_ONLY";
  public string ScopeCode=>"SITE_"+SiteCode; public int DataStart=>HeaderRow+1; public int Width=>100;
  public string[][] HeaderRows=>[Fields.Select(x=>x.Header).ToArray()];
  public string SqlTable=>"src.["+TableName+"]"; public string[] Headers=>Fields.Select(x=>x.Header).ToArray();
@@ -21,7 +23,7 @@ public sealed record TradeSourceProfile(string SourceCode,string Code,string Sit
 public static class TradeSourceProfiles {
  public const int MaxRows=10000; public const long MaxBytes=10*1024*1024;
  public static TradeSourceProfile Get(string source)=>All.SingleOrDefault(p=>p.SourceCode==source)??throw new PoImportFault(404,"TRADE_SOURCE_NOT_SUPPORTED","Nguồn chưa có mẫu được triển khai.");
- public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).Concat(R1ExportV6).Concat(R1OtherV6).Concat(R1PinV6).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
+ public static TradeSourceProfile Get(string source,string code)=>All.Concat(XkRealV2).Concat(RealInputsV3).Concat(HeaderOneV4).Concat(MonthlyV5).Concat(R1ExportV6).Concat(R1OtherV6).Concat(R1PinV6).Concat(ControlledExportV7).SingleOrDefault(p=>p.SourceCode==source&&p.Code==code)??throw new PoImportFault(409,"TRADE_PROFILE_UNSUPPORTED","Profile không thuộc nguồn đã chọn.");
  private static readonly TradeSourceProfile[] Original=[
 new("OTHER_IMPORT_6000","OTHER_IMPORT_6000_WORKBOOK_V1","6000","báo cáo OTHER NHẬP khẩu 2026","OtherTradeLine","DeclarationDate",false,[
  new("SourceCodeText","Souce",1,TradeFieldKind.Text,4000,false,false),
@@ -266,6 +268,18 @@ private static TradeSourceProfile RealXkProfile(TradeSourceProfile old)
             new[] { ("Pack","PACK"),("Cell","CELL"),("Manufacturer","MANUFACTURER"),
                 ("AuthorizationNumber","Giấy UQ số"),("AuthorizationDateRaw","Date"),("ExpiryDateRaw","Expired Date") }) with { SchemaVersion=6 }
     ];
+    // Finance columns share the exact released workbook contract. Historical V6 stays registered.
+    public static readonly TradeSourceProfile[] ControlledExportV7 = R1ExportV6.Select(p=> {
+        var headers=PoExportWorkbook.Headers;
+        var fields=p.Fields.Where(f=>f.Property is not ("TransactionType" or "Note" or "MonthText")).OrderBy(f=>f.Column).ToArray();
+        if(fields.Length!=28 || fields[22].Property!="AwbNumber" || fields[27].Property!="DeclarationRate")
+            throw new InvalidOperationException("Controlled Export layout mismatch.");
+        var finance=FinanceSourceProfiles.PoExport.Fields.OrderBy(f=>f.Column).ToArray();
+        if(!fields.Take(22).Select(f=>f.Property).SequenceEqual(finance.Select(f=>f.Property)))
+            throw new InvalidOperationException("Controlled Export Finance field mismatch.");
+        return p with { Code=p.SourceCode+"_HEADER1_V7_CONTROLLED", Sheet="EXPORT_"+p.SiteCode, SchemaVersion=7,
+            Fields=fields.Select((f,i)=>f with {Column=i+1,Header=headers[i],Required=i>=22||finance[i].Required,OptionalHeader=false}).ToArray() };
+    }).ToArray();
     private static TradeSourceProfile Choose(TradeSourceProfile basis,string code,string sheet,int row,
        (string Property,string Header)[] layout)
     {

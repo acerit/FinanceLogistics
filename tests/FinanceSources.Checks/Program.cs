@@ -6,6 +6,8 @@ using FinanceLogistics.Application.Imports;
 using FinanceLogistics.Infrastructure.FinanceSources;
 
 if(args.Length>0 && args[0]=="--po-export-http") return await PoExportHttpChecks.RunAsync(args);
+if(args.Length>0 && args[0]=="--po-export-handoff-offline") return PoExportHttpChecks.HandoffOffline();
+if(args.Length>0 && args[0]=="--po-export-handoff-http") return await PoExportHttpChecks.HandoffHttpAsync(args);
 var parser=new FinanceFileParser();var checks=0;
 // Arbitrary private SPR input: no hardcoded file hash or row count, no DB write.
 // Output is limited to technical counts/codes/coordinates. Do not print cell values.

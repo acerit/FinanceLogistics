@@ -29,7 +29,7 @@ public static class SqlPoReleaseWriter
         // Existing lock order: period -> requirement -> authorization -> current/history -> candidate.
         var req = await SqlPoImportService.LockRequirementAsync(c, tx, requirementId, periodId, ct);
         await PoSql.RequireFinanceAsync(c, tx, actorId, ct);
-        var current = await SqlPoReleaseRepository.ReadCurrentAsync(c, tx, periodId, requirementId, ct);
+        var current = await SqlPoReleaseRepository.ReadCurrentAsync(c, tx, periodId, requirementId, ct, allowLegacyBootstrap:true);
         await using var cmd = c.Command("""
             SELECT b.*,t.Status AS TemplateStatus,t.DefinitionJson,
                 (SELECT COUNT(*) FROM ingest.ImportIssue i WHERE i.BatchId=b.BatchId AND i.Severity='ERROR') AS PersistedErrors
@@ -56,7 +56,7 @@ public static class SqlPoReleaseWriter
         var confirmation = new ConfirmFacts(PeriodStatus.Open,BatchStatus.Ready,current.ActiveBatchId==batchId,true,
             b.Int("ErrorCount"),b.Int("WarningCount"),acceptWarnings,true,b.Int("TotalRows"),true);
         var facts = new PoReleaseFacts(actorId,true,requirementId,periodId,current.Start,batchId,current.ActiveBatchId,
-            Convert.ToHexString(req.Bytes("RowVersion")),Convert.ToHexString(b.Bytes("RowVersion")),confirmation,rows.Count,0,true,true);
+            Convert.ToHexString(req.Bytes("RowVersion")),Convert.ToHexString(b.Bytes("RowVersion")),confirmation,rows.Count,0,true,true, current.ActiveBatchId is not null && current.Sites.Count==0);
         return new(facts,rows,current,current.Sites.Select(x=>new PoCurrentSiteRelease(x.ReleaseId,x.SourceBatchId,x.Content)).ToArray());
     }
 

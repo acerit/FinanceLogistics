@@ -62,6 +62,10 @@ Reject(()=>Preview(first,[Row("OTHER",72),rows[1]],empty),"PO_RELEASE_CONTENT_IN
 Reject(()=>Preview(first with{Start=start.AddMonths(1)},rows,empty),"PO_RELEASE_CONTENT_INVALID","wrong month blocked");
 Reject(()=>Preview(first,[rows[0]],empty),"PO_RELEASE_CONTENT_INVALID","missing candidate rows blocked");
 Reject(()=>Preview(next,rows,empty),"PO_RELEASE_BOOTSTRAP_REQUIRED","legacy active batch requires explicit bootstrap");
+var bootstrap=next with {LegacyBootstrapAllowed=true};
+Check(Preview(bootstrap,rows,empty).LegacyBootstrap && Preview(bootstrap,rows,empty).RequiresReason,"explicit legacy bootstrap requires reason");
+Reject(()=>Decide(bootstrap,rows,empty,yes),"PO_RELEASE_REASON_REQUIRED","legacy bootstrap without reason rejected");
+Check(Decide(bootstrap,rows,empty,reason).Action=="LEGACY_BOOTSTRAP","legacy bootstrap preserves previous active identity in review");
 Reject(()=>Preview(first,rows,current),"PO_RELEASE_HISTORY_INVALID","release history without active PO blocked");
 Reject(()=>Preview(next,rows,[current[0]]),"PO_RELEASE_CONTENT_INVALID","partial release history blocked");
 Reject(()=>Preview(next,rows,[current[0],current[0]]),"PO_RELEASE_HISTORY_INVALID","duplicate release history blocked");

@@ -49,6 +49,11 @@ public sealed partial class SqlTradeJobProcessor(PoDatabase database, LocalPoFil
                 stream.Position = 0;
                 parsed = await Task.Run(() => parser.Parse(stream, batch.Text("OriginalName"), source, policy, work.Token, profile.Code), work.Token);
             }
+            if(profile.IsControlledExport && parsed.Errors==0)
+            {
+                try { await ControlledExportBinding.VerifyParsedAsync(c,profile,batch.Int("PeriodId"),ControlledExportBinding.FrozenId(batch.Text("ParsingOptionsJson")),parsed,work.Token); }
+                catch(PoImportFault fault) { parsed.Issues.Add(new("ERROR",fault.Code,null,"Download the current Finance release. Fill only W:AB; do not change Finance rows.")); }
+            }
             work.Token.ThrowIfCancellationRequested();
             await SaveResultAsync(lease, profile, parsed, work.Token);
             logger.LogInformation("NK job {JobId}, batch {BatchId}: {Status}, rows {Rows}, errors {Errors}, warnings {Warnings}",

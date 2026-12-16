@@ -26,7 +26,7 @@ public sealed partial class SqlTradeImportService
             if(definition.IsVerbatim)return "CAST(NULL AS date)";
             var legacy=$"(SELECT {aggregate}([{definition.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId)";
             return monthly is null ? legacy
-                : $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile') IN ('{monthly.Code}'{(r1 is null ? "" : $",'{r1.Code}'")}) THEN (SELECT {aggregate}([{monthly.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END";
+                : $"CASE WHEN JSON_VALUE(b.ParsingOptionsJson,'$.profile') IN ('{monthly.Code}'{(r1 is null ? "" : $",'{r1.Code}'")}{(definition.SourceCode.StartsWith("XK_",StringComparison.Ordinal)?$",'{definition.SourceCode}_HEADER1_V7_CONTROLLED'":"")}) THEN (SELECT {aggregate}([{monthly.CoverageProperty}]) FROM {definition.SqlTable} WHERE BatchId=b.BatchId) ELSE {legacy} END";
         }
         await using var cmd = c.Command($"""
             SELECT b.*,f.OriginalName,f.StorageKey,f.MediaType,f.Sha256,
@@ -142,8 +142,15 @@ public sealed partial class SqlTradeImportService
     public async Task RetryValidationAsync(long batchId, long actorId, Guid correlationId, CancellationToken ct)
     {
         await using var c = await database.OpenAsync(ct);
-        await BatchAsync(c, batchId, ct);
+        var initial=await BatchAsync(c, batchId, ct);
         await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
+        if(definition.SourceCode is "XK_1000" or "XK_6000")
+        {
+            var req=await LockRequirementAsync(c,tx,initial.Long("RequirementId"),initial.Int("PeriodId"),ct);
+            if(req.Text("PeriodStatus")!="OPEN")throw ControlledExportBinding.Stale();
+            ControlledExportBinding.RequireProfile(TradeSourcePolicy.ProfileFromFrozen(definition.SourceCode,initial.Text("ParsingOptionsJson")),req.Text("PolicySnapshotJson"));
+            if(ControlledExportBinding.FrozenId(initial.Text("ParsingOptionsJson"))!=await ControlledExportBinding.CurrentAsync(c,tx,req.Int("PeriodId"),definition.SiteCode,ct))throw ControlledExportBinding.Stale();
+        }
         await TradeSourceSql.RequireSourceAsync(c, tx, actorId, definition.SourceCode, ct);
         // Job -> batch is the worker lock order. This action never changes the active pointer.
         await using var update = c.Command("""

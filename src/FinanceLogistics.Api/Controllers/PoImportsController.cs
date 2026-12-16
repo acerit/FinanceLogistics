@@ -89,7 +89,7 @@ public sealed class PoImportsController(IPoImportService imports, SqlPoControlle
             currentVersion=snapshot.Versions.Single(v=>v.SiteCode==x.SiteCode).CurrentVersion,
             proposedVersion=snapshot.Versions.Single(v=>v.SiteCode==x.SiteCode).ProposedVersion};
         return Ok(new {batchId=batchId.ToString(CultureInfo.InvariantCulture), requirementId=r.RequirementId.ToString(CultureInfo.InvariantCulture),
-            period=r.Start.ToString("yyyy-MM",CultureInfo.InvariantCulture), r.FirstRelease,r.RequiresReason,r.WarningCount,
+            period=r.Start.ToString("yyyy-MM",CultureInfo.InvariantCulture), r.FirstRelease,r.RequiresReason,r.LegacyBootstrap,r.WarningCount,
             impact=new[]{Site(r.Site1000),Site(r.Site6000)}, controls=snapshot.Sites, warnings=snapshot.Warnings,
             method=snapshot.Method, diagnosticOnly=true, reviewToken=issued.Token,expiresAtUtc=issued.Ticket.ExpiresAtUtc});
     }

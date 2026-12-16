@@ -8,7 +8,7 @@ namespace FinanceLogistics.Infrastructure.Imports.Handoff;
 public sealed record PoReleaseFacts(long ActorId, bool FinanceAuthorized, long RequirementId, long PeriodId, DateOnly Start,
     long CandidateBatchId, long? ActiveBatchId, string RequirementVersion, string CandidateVersion,
     ConfirmFacts Confirmation, int TypedRows, int PersistedErrors, bool MonthlyProfileValidated,
-    bool HandoffRoundTripValidated);
+    bool HandoffRoundTripValidated, bool LegacyBootstrapAllowed=false);
 public sealed record PoCurrentSiteRelease(long ReleaseId, long SourceBatchId, PoSiteContent Content);
 public sealed record PoSiteReleaseImpact(string SiteCode, long? CurrentReleaseId, long? CurrentSourceBatchId,
     string? CurrentFingerprint, string ProposedFingerprint, int CurrentRows, int ProposedRows,
@@ -21,7 +21,8 @@ public sealed record PoReleaseReview(long ActorId, long RequirementId, long Cand
 {
     public bool FirstRelease => Site1000.CurrentReleaseId is null;
     public bool Changed => Site1000.RequiresRelease || Site6000.RequiresRelease;
-    public bool RequiresReason => !FirstRelease && Changed;
+    public bool LegacyBootstrap => FirstRelease && ActiveBatchId is not null;
+    public bool RequiresReason => (LegacyBootstrap || !FirstRelease) && Changed;
 }
 public sealed record PoReleaseAcknowledgement(bool PeriodAndCompleteness, bool ControlTotals,
     bool WarningsAndRelease, string? RevisionReason);
@@ -68,7 +69,7 @@ public static class PoReleasePolicy
             throw Block("PO_RELEASE_HISTORY_INVALID");
         // An existing active legacy PO without release history needs an explicit bootstrap policy,
         // not an implicit first release that bypasses revision review.
-        if (current.Count == 0 && f.ActiveBatchId is not null) throw Block("PO_RELEASE_BOOTSTRAP_REQUIRED");
+        if (current.Count == 0 && f.ActiveBatchId is not null && !f.LegacyBootstrapAllowed) throw Block("PO_RELEASE_BOOTSTRAP_REQUIRED");
         PoSiteReleaseImpact Impact(PoSiteContent p)
         {
             var old = current.SingleOrDefault(x => x.Content.SiteCode == p.SiteCode);
@@ -97,7 +98,7 @@ public static class PoReleasePolicy
         if (latest.RequiresReason && string.IsNullOrWhiteSpace(reason)) throw Block("PO_RELEASE_REASON_REQUIRED");
         if (reason is { Length: > MaxReasonLength } || (reason is not null && reason.Any(char.IsControl)))
             throw Block("PO_RELEASE_REASON_INVALID");
-        return new(latest, latest.FirstRelease ? "FIRST_RELEASE" : latest.Changed ? "REVISION" : "NO_CHANGE",
+        return new(latest, latest.LegacyBootstrap ? "LEGACY_BOOTSTRAP" : latest.FirstRelease ? "FIRST_RELEASE" : latest.Changed ? "REVISION" : "NO_CHANGE",
             latest.RequiresReason ? reason : null);
     }
 }

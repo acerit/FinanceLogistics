@@ -35,7 +35,7 @@ public sealed class PoHandoffController(IIdentityStore identityStore, PoDatabase
                         WHEN rel.ReleaseId IS NULL THEN 'NOT_RELEASED'
                         WHEN b.BatchId IS NULL OR b.Status<>'COMMITTED' OR b.ErrorCount<>0 OR v.ReviewId IS NULL OR v.CandidateBatchId<>b.BatchId THEN 'UNAVAILABLE'
                         WHEN rel.[RowCount]=0 THEN 'NO_SITE_ROWS'
-                        ELSE 'RELEASED' END
+                        ELSE 'RELEASED' END AS ReleaseState, rel.[RowCount]
             FROM cfg.ReportingPeriod p
             LEFT JOIN ingest.SubmissionRequirement r ON r.PeriodId=p.PeriodId AND r.SourceCode='PO_UPDATED' AND r.ScopeCode='FINANCE_SHARED'
             LEFT JOIN ingest.ImportBatch b ON b.BatchId=r.ActiveBatchId AND b.RequirementId=r.RequirementId
@@ -45,8 +45,16 @@ public sealed class PoHandoffController(IIdentityStore identityStore, PoDatabase
             """;
         cmd.Parameters.AddWithValue("@site", site);
         cmd.Parameters.AddWithValue("@period", periodId);
-        var state = await cmd.ExecuteScalarAsync(ct) as string ?? "UNAVAILABLE";
-        return Ok(new { state, periodId = periodId.ToString(System.Globalization.CultureInfo.InvariantCulture), sourceCode });
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var state = "UNAVAILABLE";
+        int? rowCount = null;
+        if (await reader.ReadAsync(ct))
+        {
+            state = reader.GetString(0);
+            if ((state is "RELEASED" or "NO_SITE_ROWS") && !reader.IsDBNull(1))
+                rowCount = reader.GetInt32(1);
+        }
+        return Ok(new { state, rowCount, periodId = periodId.ToString(System.Globalization.CultureInfo.InvariantCulture), sourceCode });
     }
 
     [HttpGet]

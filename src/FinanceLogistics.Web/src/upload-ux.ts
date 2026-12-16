@@ -45,7 +45,7 @@ export async function collectIssues<T>(read:(page:number)=>Promise<Page<T>>,acti
 // Only backdrop clicks close the panel. Local dismissal never changes persisted batches.
 export const isBackdrop=(target:unknown,current:unknown)=>target===current;
 export function dismissPrompt(posting:boolean,hasFile:boolean){return posting?'An upload request may still finish on the server. Close this panel? Check history before uploading again.':hasFile?'Close this panel and clear the selected local file? Previously uploaded versions are kept.':'';}
-export function pilotTemplate<T extends {versionNo:number}>(templates:T[],matches:(t:T)=>boolean){return templates.filter(t=>t.versionNo===990001&&matches(t));}
+export function pilotTemplate<T extends {versionNo:number}>(templates:T[],matches:(t:T)=>boolean,version=990001){return templates.filter(t=>t.versionNo===version&&matches(t));}
 
 // Time-limit reads only. A late response cannot update a caller that has already timed out.
 // Never apply this wrapper to upload or confirmation: timeout cannot establish write outcome.

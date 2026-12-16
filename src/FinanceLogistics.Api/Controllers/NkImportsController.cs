@@ -53,15 +53,8 @@ public sealed class NkImportsController(INkImportFactory factory,IIdentityStore 
     public async Task<IActionResult> BlankTemplate(long templateVersionId,CancellationToken ct)
     {
         await RequireAsync("read",ct);
-        var id=templateVersionId.ToString(CultureInfo.InvariantCulture);
-        var template=(await Imports.TemplatesAsync(ct)).SingleOrDefault(t=>t.TemplateVersionId==id);
-        if(template is null)throw new PoImportFault(404,"NK_TEMPLATE_NOT_FOUND","Mẫu không thuộc nguồn/site hoặc chưa được duyệt.");
-        var selected=FinanceLogistics.Infrastructure.LogisticsNk.NkSourceProfiles.Get(SourceCode,template.Profile);
-        if (!FinanceLogistics.Infrastructure.LogisticsNk.NkSourceProfiles.IsUploadProfile(selected))
-            throw new PoImportFault(409, "NK_TEMPLATE_LEGACY", "Chỉ cho tải mẫu nhập khẩu đang áp dụng cho site này; các bản cũ vẫn xem được trong lịch sử.");
-        var payload=FinanceLogistics.Api.Assets.HeaderRowOneXlsx.Build(selected.Sheet,selected.Fields.Select(f=>(f.Column,f.Header)));
-        Response.Headers.CacheControl="no-store";
-        return File(payload,"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",$"{SourceCode}_template_{template.VersionNo}.xlsx");
+        // The released workbook carries the site/period release token; blank templates cannot be submitted.
+        throw new PoImportFault(409,"NK_RELEASED_WORKBOOK_REQUIRED","Download the Finance release for the selected period instead of a blank template.");
     }
 
     [HttpPost("requirements/{requirementId:long}/uploads")]

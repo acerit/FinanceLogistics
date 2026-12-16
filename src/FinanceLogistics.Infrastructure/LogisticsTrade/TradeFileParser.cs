@@ -15,7 +15,7 @@ public sealed class TradeFileParser {
  public ParsedTradeFile Parse(Stream stream,string fileName,string sourceCode,TradeParsePolicy policy,CancellationToken ct=default,string? profileCode=null){
   var p=profileCode is null?TradeSourceProfiles.Get(sourceCode):TradeSourceProfiles.Get(sourceCode,profileCode);var result=new ParsedTradeFile();
   try{
-   if(Path.GetExtension(fileName).ToLowerInvariant()!=".xlsx"||!stream.CanSeek||stream.Length>TradeSourceProfiles.MaxBytes||policy.MaxRows is <1 or >TradeSourceProfiles.MaxRows||policy.EndExclusive<=policy.Start||policy.EndExclusive.DayNumber-policy.Start.DayNumber>3660||!policy.AllowCachedAmountFormulas||p.IsVerbatim&&policy.PeriodMode!="AS_OF_SNAPSHOT"||!p.IsVerbatim&&policy.PeriodMode is not("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException();
+   if(Path.GetExtension(fileName).ToLowerInvariant()!=".xlsx"||!stream.CanSeek||stream.Length>TradeSourceProfiles.MaxBytes||policy.MaxRows is <1 or >TradeSourceProfiles.MaxRows||policy.EndExclusive<=policy.Start||policy.EndExclusive.DayNumber-policy.Start.DayNumber>3660||policy.AllowCachedAmountFormulas!=p.UsesCachedValues||p.IsVerbatim&&policy.PeriodMode!="AS_OF_SNAPSHOT"||!p.IsVerbatim&&policy.PeriodMode is not("SELECTED_MONTH" or "YEAR_TO_PERIOD" or "EXPLICIT_RANGE"))throw new InvalidDataException();
    if(p.IsR1Monthly && (policy.PeriodMode!="SELECTED_MONTH" || policy.Start.Day!=1 || policy.EndExclusive!=policy.Start.AddMonths(1)))
    {result.Issues.Add(new("ERROR","PERIOD_POLICY_UNSUPPORTED",null,"R1 monthly trade profile requires an exact calendar month."));return result;}
    var book=TradeXlsxReader.Read(stream,p,ct);var columns=Headers(book,p,result);var headerFailed=result.Errors!=0;
@@ -47,7 +47,7 @@ public sealed class TradeFileParser {
     }
     var populated=cells.Where(x=>!string.IsNullOrWhiteSpace(x.Value.Value)||x.Value.Raw.Formula is not null).ToArray();
     // Preserve purely decorative numeric-dash rows from the source. They are not transactions.
-    if(!p.IsVerbatim&&populated.Length>0&&populated.All(x=>x.Value.Raw.Formula is null&&x.Value.Value?.Trim()=="-"&&p.Fields.Any(f=>f.Kind==TradeFieldKind.Number&&columns.GetValueOrDefault(f.Property)==x.Key))){result.Rows.Add(new(record,p.Sheet,raw,"PLACEHOLDER",null));result.Issues.Add(new("WARNING","TEMPLATE_PLACEHOLDER_ROW",null,"Dòng chỉ có '-' ở cột số; giữ raw, không tạo giao dịch chuẩn hóa.",record,p.Sheet));continue;}
+    if(!p.IsControlledExport&&!p.IsVerbatim&&populated.Length>0&&populated.All(x=>x.Value.Raw.Formula is null&&x.Value.Value?.Trim()=="-"&&p.Fields.Any(f=>f.Kind==TradeFieldKind.Number&&columns.GetValueOrDefault(f.Property)==x.Key))){result.Rows.Add(new(record,p.Sheet,raw,"PLACEHOLDER",null));result.Issues.Add(new("WARNING","TEMPLATE_PLACEHOLDER_ROW",null,"Dòng chỉ có '-' ở cột số; giữ raw, không tạo giao dịch chuẩn hóa.",record,p.Sheet));continue;}
     // Keep old Excel template footer rows with only literal zero placeholders in
     // money totals. Preserve raw cells but never create artificial transactions.
     if(p.SchemaVersion>=3 && p.SourceCode.StartsWith("OTHER_IMPORT_",StringComparison.Ordinal)
@@ -76,13 +76,14 @@ public sealed class TradeFileParser {
      }
      if(f.Kind==TradeFieldKind.Verbatim){values[f.Property]=text;if(type=="e")Warn("SOURCE_EXCEL_ERROR_PRESERVED","Giữ lỗi Excel nguồn; chưa diễn giải thành kết quả nghiệp vụ.");if(c?.Raw.Formula is not null)Warn("SOURCE_FORMULA_PRESERVED","Giữ công thức/cache trong raw; không tính lại.");continue;}
      if(type=="e"){Error("EXCEL_CELL_ERROR","Ô Excel có lỗi; cần sửa từ chứng từ nguồn.");values[f.Property]=null;continue;}
+     if(c?.Raw.Formula is not null && p.IsControlledExport){Error("FORMULA_NOT_ALLOWED","Use literal values in the released workbook.");values[f.Property]=null;continue;}
      if(c?.Raw.Formula is not null){var literal=c.FormulaSupported?TradeXlsxReader.Literal(c.EffectiveFormula??""):null;
       if(!c.FormulaSupported||string.IsNullOrWhiteSpace(c.EffectiveFormula)){Error("FORMULA_UNSUPPORTED","Cấu trúc công thức không hỗ trợ.");values[f.Property]=null;continue;}
       if(c.Raw.CachedValue is null||(f.Kind is TradeFieldKind.Number or TradeFieldKind.Date)&&string.IsNullOrWhiteSpace(text)){Error("FORMULA_CACHE_MISSING","Thiếu kết quả đã lưu; không tự tính lại.");values[f.Property]=null;continue;}
       if(literal is not null&&(type!="str"||literal!=text)){Error("FORMULA_CACHE_MISMATCH","Công thức chuỗi không khớp cache.");values[f.Property]=null;continue;}
       Warn("FORMULA_CACHED_VALUE","Đọc cache nguồn; chưa xác minh độ mới.");
      }
-     if(string.IsNullOrWhiteSpace(text)||text.Trim()=="-"&&f.Kind!=TradeFieldKind.Text){values[f.Property]=null;if(f.Required)Error("REQUIRED","Thiếu ngày dùng kiểm tra phạm vi theo policy.");continue;}
+     if(string.IsNullOrWhiteSpace(text)||text.Trim()=="-"&&(p.IsControlledExport?f.Required||f.Kind==TradeFieldKind.Number:f.Kind!=TradeFieldKind.Text)){values[f.Property]=null;if(f.Required)Error("REQUIRED",p.IsControlledExport?"Required field is missing.":"Thiếu ngày dùng kiểm tra phạm vi theo policy.");continue;}
      if(type is not("n" or "s" or "str" or "inlineStr" or "d" or "b")||type=="b"&&f.Kind!=TradeFieldKind.Boolean){Error("CELL_TYPE_UNSUPPORTED","Kiểu ô không phù hợp.");values[f.Property]=null;continue;}
      switch(f.Kind){
       case TradeFieldKind.Number:if(!NkFileParser.TryExactDecimal(text,out var n)){Error("DECIMAL_PRECISION","Không tự làm tròn hoặc bỏ dấu phân cách.");values[f.Property]=null;}else values[f.Property]=n;break;
@@ -103,7 +104,7 @@ public sealed class TradeFileParser {
  private static Dictionary<string,int> Headers(TradeWorkbook book,TradeSourceProfile p,ParsedTradeFile result){
   var map=new Dictionary<string,int>(StringComparer.Ordinal);book.Rows.TryGetValue(p.HeaderRow,out var headers);
   foreach(var (column,cell)in headers??[]){if(string.IsNullOrWhiteSpace(cell.Value)&&cell.Raw.Formula is null)continue;var key=TradeXlsxReader.Key(cell.Value??"");var f=p.Fields.SingleOrDefault(x=>TradeXlsxReader.Key(x.Header)==key||!p.IsR1Export&&p.SourceCode.StartsWith("XK_",StringComparison.Ordinal)&&x.Property=="AwbNumber"&&key=="AWB/BL");
-   if(cell.Type=="e"||cell.Raw.Formula is not null||f is null){result.Issues.Add(new("ERROR","UNKNOWN_HEADER",cell.Value,$"{TradeXlsxReader.Label(column)}{p.HeaderRow}: Header chưa khai báo hoặc là công thức/lỗi."));continue;}if(!map.TryAdd(f.Property,column))result.Issues.Add(new("ERROR","DUPLICATE_HEADER",f.Header,$"{TradeXlsxReader.Label(column)}{p.HeaderRow}: Tiêu đề trùng; không chọn cột đầu tiên."));}
+   if(cell.Type=="e"||cell.Raw.Formula is not null||f is null||(p.IsControlledExport&&(f.Column!=column||!string.Equals(f.Header,cell.Value,StringComparison.Ordinal)))){result.Issues.Add(new("ERROR","UNKNOWN_HEADER",cell.Value,$"{TradeXlsxReader.Label(column)}{p.HeaderRow}: Header chưa khai báo hoặc là công thức/lỗi."));continue;}if(!map.TryAdd(f.Property,column))result.Issues.Add(new("ERROR","DUPLICATE_HEADER",f.Header,$"{TradeXlsxReader.Label(column)}{p.HeaderRow}: Tiêu đề trùng; không chọn cột đầu tiên."));}
   foreach(var f in p.Fields.Where(x=>!x.OptionalHeader&&!map.ContainsKey(x.Property)))result.Issues.Add(new("ERROR","HEADER_MISMATCH",f.Header,"Thiếu tiêu đề; không tự đoán cột."));return map;
  }
 }

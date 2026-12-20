@@ -223,6 +223,16 @@ public sealed class ServerUatGuard
     public async Task VerifyConnectionAsync(SqlConnection connection, CancellationToken ct)
     {
         if (!IsCurrent) throw new InvalidOperationException("SERVER_UAT_SECURITY_APPROVAL_EXPIRED");
+
+        // Normalize only this application's SQL session on every open.
+        // Keep SET in a separate parameterless batch so it survives the later parameterized command.
+        await using (var sessionOptions = connection.CreateCommand())
+        {
+            sessionOptions.CommandTimeout = 15;
+            sessionOptions.CommandText = "SET NUMERIC_ROUNDABORT OFF;";
+            await sessionOptions.ExecuteNonQueryAsync(ct);
+        }
+
         await using var cmd = connection.CreateCommand();
         cmd.CommandTimeout = 15;
         cmd.CommandText = """
@@ -253,6 +263,8 @@ public sealed class ServerUatGuard
                 OR EXISTS(SELECT 1 FROM ingest.ImportBatch) OR EXISTS(SELECT 1 FROM ingest.StoredFile)
                 OR EXISTS(SELECT 1 FROM ops.ProcessingJob))
                 THROW 51000,'TLS diagnostic requires Kerberos and an empty UAT database.',1;
+            IF (@@OPTIONS & 8192) = 8192
+                THROW 51000,'SERVER_UAT_SQL_NUMERIC_ROUNDABORT_NOT_OFF',1;
             EXEC sys.sp_set_session_context @key=N'FinanceLogistics.ServerUat', @value=@marker;
             """;
         cmd.Parameters.AddWithValue("@server", serverName);
